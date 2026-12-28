@@ -1,8 +1,8 @@
 /**
- * Seed Data — Cleanly aligned with DEC FIT, DEC PAY, and user's updated exercise setup
+ * Seed Data — Decoupled Templates (No rule bindings), Clean Library, Real DEC FIT & DEC PAY logs
  */
 
-export const STORAGE_KEY = 'fitapp_state_v2';
+export const STORAGE_KEY = 'fitapp_state_v3';
 
 export const CATEGORY_META = {
   main: { id: 'main', label: '主項', short: '主', color: '#738BFF', bg: 'rgba(115, 139, 255, 0.16)' },
@@ -48,21 +48,19 @@ export const INITIAL_EXERCISES = [
   { id: 'ex_flex_curl', name: '肩屈彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 10.0, defaultRestSec: 90, isBodyweight: false },
 ];
 
+// Pure default menus (completely decoupled from dynamic rules; matches DEC FIT when no cycle is selected)
 export const INITIAL_TEMPLATES = [
   {
     id: 'PUSH A',
     name: 'PUSH A',
     color: '#738BFF',
     items: [
-      { exerciseId: 'ex_bench', sets: 5, reps: 5, restSec: 180, bindRule: 'bp_main' },
-      { exerciseId: 'ex_squat', sets: 6, reps: 6, restSec: 180, bindRule: 'sq_main' },
-      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_inc_bench', sets: 3, reps: 10, restSec: 150, bindRule: 'bp_aux1' },
-      { exerciseId: 'ex_fly', sets: 3, reps: 12, restSec: 90, bindRule: 'bp_aux2' },
-      { exerciseId: 'ex_bulgarian', sets: 2, reps: 10, restSec: 120, bindRule: 'sq_aux1' },
-      { exerciseId: 'ex_leg_ext', sets: 2, reps: 12, restSec: 90, bindRule: 'sq_aux2' },
-      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
-      { exerciseId: 'ex_oh_tri', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
+      { exerciseId: 'ex_bench', sets: 5, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_squat', sets: 6, reps: 6, restSec: 180 },
+      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_inc_bench', sets: 3, reps: 10, restSec: 150 },
+      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_oh_tri', sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -70,12 +68,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PULL A',
     color: '#34D399',
     items: [
-      { exerciseId: 'ex_row_sup', sets: 5, reps: 8, restSec: 150, bindRule: 'none' },
-      { exerciseId: 'ex_pullup_neu', sets: 5, reps: 5, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_rdl', sets: 3, reps: 8, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_sa_pulldown', sets: 3, reps: 12, restSec: 60, bindRule: 'none' },
-      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
-      { exerciseId: 'ex_ext_curl', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
+      { exerciseId: 'ex_row_sup', sets: 5, reps: 8, restSec: 150 },
+      { exerciseId: 'ex_pullup_neu', sets: 5, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_rdl', sets: 3, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_sa_pulldown', sets: 3, reps: 12, restSec: 60 },
+      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_ext_curl', sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -83,13 +81,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PUSH B',
     color: '#A78BFA',
     items: [
-      { exerciseId: 'ex_cgbp', sets: 5, reps: 5, restSec: 180, bindRule: 'bp_variant' },
-      { exerciseId: 'ex_pause_sq', sets: 6, reps: 6, restSec: 180, bindRule: 'sq_variant' },
-      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_fly', sets: 3, reps: 12, restSec: 90, bindRule: 'bp_aux2' },
-      { exerciseId: 'ex_leg_ext', sets: 2, reps: 12, restSec: 90, bindRule: 'sq_aux2' },
-      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
-      { exerciseId: 'ex_kickback', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
+      { exerciseId: 'ex_cgbp', sets: 5, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_pause_sq', sets: 6, reps: 6, restSec: 180 },
+      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_fly', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_kickback', sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -97,12 +94,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PULL B',
     color: '#38BDF8',
     items: [
-      { exerciseId: 'ex_pullup_pro', sets: 5, reps: 6, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_row_pro', sets: 5, reps: 8, restSec: 150, bindRule: 'none' },
-      { exerciseId: 'ex_deadlift', sets: 3, reps: 5, restSec: 180, bindRule: 'none' },
-      { exerciseId: 'ex_lat_pulldown', sets: 4, reps: 12, restSec: 120, bindRule: 'none' },
-      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
-      { exerciseId: 'ex_flex_curl', sets: 3, reps: 12, restSec: 90, bindRule: 'none' },
+      { exerciseId: 'ex_pullup_pro', sets: 5, reps: 6, restSec: 180 },
+      { exerciseId: 'ex_row_pro', sets: 5, reps: 8, restSec: 150 },
+      { exerciseId: 'ex_deadlift', sets: 3, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_lat_pulldown', sets: 4, reps: 12, restSec: 120 },
+      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_flex_curl', sets: 3, reps: 12, restSec: 90 },
     ],
   },
 ];
@@ -330,7 +327,6 @@ export const INITIAL_SESSIONS = [
   },
 ];
 
-// Flexible PAY entries matching DEC PAY (dynamic items with type: 購物 / 繳費 / 其他 + note)
 export const INITIAL_PAY_ENTRIES = [
   {
     id: 'pay_2026_12_20',
@@ -396,6 +392,7 @@ export const INITIAL_SETTINGS = {
   spreadsheetName: 'Synchronous Training Status',
   gasWebAppUrl: '',
   tabNamingFormat: 'YYMMM',
+  syncIncludeAux: true,
   autoStartRestOnCheck: false,
   enableSound: true,
   enableVibrate: true,

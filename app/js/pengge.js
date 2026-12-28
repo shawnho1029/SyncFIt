@@ -1,15 +1,23 @@
 /**
- * Peng-ge (鵬哥) Progression & Dynamic Auxiliary Rule Engine (Streamlined)
+ * Peng-ge (鵬哥) Decoupled Dynamic Rule Engine
  *
- * - BP 容量期: BP1..BP6 (3×8 → 8×8)
- * - SQ 容量期: SQ1..SQ4 (3×6 → 6×6)
- * - 轉化期: 5×5 → 4×4 → 3×3 → 2×2 → PR
- * - Dynamic aux scaling for Aux1 (heavier) and Aux2 (lighter)
+ * Completely decoupled from training-day templates and the exercise library:
+ * - Each lift plan (BP / SQ) defines its own mainExerciseId, variantExerciseId,
+ *   aux1ExerciseId, and aux2ExerciseId directly inside the Dynamic Rules panel.
+ * - When BP = none & SQ = none: returns the pure default template untouched.
+ * - When a BP or SQ stage is selected (regardless of PUSH A or PUSH B):
+ *   1. Updates matching main/variant lift sets×reps automatically.
+ *   2. Injects or updates aux1 & aux2 with the stage's aux1Sets / aux2Sets
+ *      (even if those auxiliaries are NOT in the default template), or removes them if 0.
  */
 
 export const DEFAULT_PENGGE_RULES = {
   BP: {
     label: '臥推 (BP)',
+    mainExerciseId: 'ex_bench',
+    variantExerciseId: 'ex_cgbp',
+    aux1ExerciseId: 'ex_inc_bench',
+    aux2ExerciseId: 'ex_fly',
     volume: [
       { id: 'BP1', code: 'BP1', mainSets: 3, mainReps: 8, aux1Sets: 3, aux2Sets: 3 },
       { id: 'BP2', code: 'BP2', mainSets: 4, mainReps: 8, aux1Sets: 3, aux2Sets: 3 },
@@ -28,6 +36,10 @@ export const DEFAULT_PENGGE_RULES = {
   },
   SQ: {
     label: '深蹲 (SQ)',
+    mainExerciseId: 'ex_squat',
+    variantExerciseId: 'ex_pause_sq',
+    aux1ExerciseId: 'ex_bulgarian',
+    aux2ExerciseId: 'ex_leg_ext',
     volume: [
       { id: 'SQ1', code: 'SQ1', mainSets: 3, mainReps: 6, aux1Sets: 2, aux2Sets: 2 },
       { id: 'SQ2', code: 'SQ2', mainSets: 4, mainReps: 6, aux1Sets: 2, aux2Sets: 2 },
@@ -50,81 +62,135 @@ export function findRule(rules, lift, phase, stageId) {
   return list.find((item) => item.id === stageId || item.code === stageId) || null;
 }
 
+function makeSessionExercise(lib, setsCount, repsCount, restSec, ruleNote = '') {
+  const weight = lib.isBodyweight ? 0 : (Number(lib.workingWeight) || 0);
+  return {
+    id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    exerciseId: lib.id,
+    name: lib.name,
+    category: lib.category,
+    isBodyweight: !!lib.isBodyweight,
+    restSec: Number(restSec) || Number(lib.defaultRestSec) || 120,
+    targetSets: setsCount,
+    targetReps: repsCount,
+    ruleNote,
+    sets: Array.from({ length: setsCount }, () => ({
+      weight,
+      reps: repsCount,
+      done: false,
+    })),
+  };
+}
+
+function applyLiftRule(builtList, liftConfig, phase, stageRule, exercisesById) {
+  if (!liftConfig || !stageRule) return builtList;
+
+  // 1. Update matching main or variant exercise if present in this training day
+  for (let i = 0; i < builtList.length; i++) {
+    const item = builtList[i];
+    if (liftConfig.mainExerciseId && item.exerciseId === liftConfig.mainExerciseId) {
+      const lib = exercisesById[item.exerciseId];
+      if (lib) {
+        builtList[i] = makeSessionExercise(
+          lib,
+          stageRule.mainSets,
+          stageRule.mainReps,
+          item.restSec,
+          stageRule.code
+        );
+      }
+    } else if (liftConfig.variantExerciseId && item.exerciseId === liftConfig.variantExerciseId) {
+      const lib = exercisesById[item.exerciseId];
+      if (lib) {
+        const sets = phase === 'peaking' ? 5 : stageRule.mainSets;
+        const reps = phase === 'peaking' ? 5 : stageRule.mainReps;
+        builtList[i] = makeSessionExercise(lib, sets, reps, item.restSec, stageRule.code);
+      }
+    }
+  }
+
+  // 2. Apply Aux 1 & Aux 2 decoupled from template:
+  //    - If sets > 0: update existing entry or auto-inject right after main/variant lifts
+  //    - If sets === 0: remove from today's list if it was in the default menu
+  const auxSpecs = [
+    { exId: liftConfig.aux1ExerciseId, sets: Number(stageRule.aux1Sets) || 0, tag: `${stageRule.code} 輔1` },
+    { exId: liftConfig.aux2ExerciseId, sets: Number(stageRule.aux2Sets) || 0, tag: `${stageRule.code} 輔2` },
+  ];
+
+  // Track insertion point: right after the last main/variant or already-injected cycle aux
+  function findInsertPos() {
+    let pos = 0;
+    for (let i = 0; i < builtList.length; i++) {
+      if (builtList[i].category === 'main' || builtList[i].category === 'variant' || builtList[i].ruleNote) {
+        pos = i + 1;
+      }
+    }
+    return pos;
+  }
+
+  for (const spec of auxSpecs) {
+    if (!spec.exId) continue;
+    const existingIdx = builtList.findIndex((x) => x.exerciseId === spec.exId);
+
+    if (spec.sets <= 0) {
+      if (existingIdx >= 0) {
+        builtList.splice(existingIdx, 1);
+      }
+      continue;
+    }
+
+    const lib = exercisesById[spec.exId];
+    if (!lib) continue;
+
+    if (existingIdx >= 0) {
+      const prev = builtList[existingIdx];
+      builtList[existingIdx] = makeSessionExercise(
+        lib,
+        spec.sets,
+        prev.targetReps || lib.defaultReps || 10,
+        prev.restSec || lib.defaultRestSec || 90,
+        spec.tag
+      );
+    } else {
+      const injected = makeSessionExercise(
+        lib,
+        spec.sets,
+        lib.defaultReps || 10,
+        lib.defaultRestSec || 90,
+        spec.tag
+      );
+      builtList.splice(findInsertPos(), 0, injected);
+    }
+  }
+
+  return builtList;
+}
+
 export function buildWorkoutFromTemplate(template, exercisesById, rules, cycleSelection) {
-  const bpPhase = cycleSelection?.bpPhase;
-  const sqPhase = cycleSelection?.sqPhase;
-  const bpRule = findRule(rules, 'BP', bpPhase, cycleSelection?.bpStageId);
-  const sqRule = findRule(rules, 'SQ', sqPhase, cycleSelection?.sqStageId);
-
-  const built = [];
-
+  // Start cleanly from the decoupled default template
+  let built = [];
   for (const item of template.items) {
     const lib = exercisesById[item.exerciseId];
     if (!lib) continue;
+    built.push(
+      makeSessionExercise(
+        lib,
+        Number(item.sets) || Number(lib.defaultSets) || 3,
+        Number(item.reps) || Number(lib.defaultReps) || 8,
+        item.restSec || lib.defaultRestSec || 120,
+        ''
+      )
+    );
+  }
 
-    let targetSets = Number(item.sets) || Number(lib.defaultSets) || 3;
-    let targetReps = Number(item.reps) || Number(lib.defaultReps) || 8;
-    const weight = lib.isBodyweight ? 0 : (Number(lib.workingWeight) || 0);
-    let ruleNote = '';
+  const bpRule = findRule(rules, 'BP', cycleSelection?.bpPhase, cycleSelection?.bpStageId);
+  const sqRule = findRule(rules, 'SQ', cycleSelection?.sqPhase, cycleSelection?.sqStageId);
 
-    const bind = item.bindRule || 'none';
-    if (bpRule && bind.startsWith('bp_')) {
-      if (bind === 'bp_main') {
-        targetSets = bpRule.mainSets;
-        targetReps = bpRule.mainReps;
-        ruleNote = bpRule.code;
-      } else if (bind === 'bp_variant') {
-        targetSets = bpPhase === 'peaking' ? 5 : bpRule.mainSets;
-        targetReps = bpPhase === 'peaking' ? 5 : bpRule.mainReps;
-        ruleNote = bpRule.code;
-      } else if (bind === 'bp_aux1') {
-        targetSets = bpRule.aux1Sets;
-        ruleNote = `${bpRule.code} 輔1`;
-      } else if (bind === 'bp_aux2') {
-        targetSets = bpRule.aux2Sets;
-        ruleNote = `${bpRule.code} 輔2`;
-      }
-    }
-
-    if (sqRule && bind.startsWith('sq_')) {
-      if (bind === 'sq_main') {
-        targetSets = sqRule.mainSets;
-        targetReps = sqRule.mainReps;
-        ruleNote = sqRule.code;
-      } else if (bind === 'sq_variant') {
-        targetSets = sqPhase === 'peaking' ? 5 : sqRule.mainSets;
-        targetReps = sqPhase === 'peaking' ? 5 : sqRule.mainReps;
-        ruleNote = sqRule.code;
-      } else if (bind === 'sq_aux1') {
-        targetSets = sqRule.aux1Sets;
-        ruleNote = `${sqRule.code} 輔1`;
-      } else if (bind === 'sq_aux2') {
-        targetSets = sqRule.aux2Sets;
-        ruleNote = `${sqRule.code} 輔2`;
-      }
-    }
-
-    if (targetSets <= 0) continue;
-
-    const setsArray = Array.from({ length: targetSets }, () => ({
-      weight,
-      reps: targetReps,
-      done: false,
-    }));
-
-    built.push({
-      id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      exerciseId: lib.id,
-      name: lib.name,
-      category: lib.category,
-      isBodyweight: !!lib.isBodyweight,
-      restSec: Number(item.restSec) || Number(lib.defaultRestSec) || 120,
-      targetSets,
-      targetReps,
-      bindRule: bind,
-      ruleNote,
-      sets: setsArray,
-    });
+  if (bpRule) {
+    built = applyLiftRule(built, rules.BP, cycleSelection.bpPhase, bpRule, exercisesById);
+  }
+  if (sqRule) {
+    built = applyLiftRule(built, rules.SQ, cycleSelection.sqPhase, sqRule, exercisesById);
   }
 
   return built;

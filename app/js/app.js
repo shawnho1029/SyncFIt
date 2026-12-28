@@ -17,6 +17,7 @@ import {
 } from './pengge.js';
 import { TimerEngine, formatHMS, formatShortMS } from './timer.js';
 import { attachDragReorder, reorderArray } from './drag.js';
+import { ICONS } from './icons.js';
 import {
   getMonthlyTabName,
   sessionToTSV,
@@ -44,18 +45,6 @@ function escapeHtml(str) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 }
-
-const BIND_RULE_LABELS = {
-  none: '無',
-  bp_main: 'BP 主項',
-  bp_variant: 'BP 變式',
-  bp_aux1: 'BP 輔1',
-  bp_aux2: 'BP 輔2',
-  sq_main: 'SQ 主項',
-  sq_variant: 'SQ 變式',
-  sq_aux1: 'SQ 輔1',
-  sq_aux2: 'SQ 輔2',
-};
 
 // ==================== STATE ====================
 function loadState() {
@@ -143,18 +132,18 @@ function createEmptyPayDraft(date = todayISO()) {
 
 // UI transient state
 const ui = {
-  activeModule: 'fit', // 'fit' | 'pay'
-  activeTab: 'train', // 'train' | 'calendar' | 'plan' | 'library' | 'timer'
+  activeModule: 'fit',
+  activeTab: 'train',
   expandedWarmupIds: new Set(),
   expandedLibIds: new Set(),
   lastCheckedExId: null,
   // Calendar state
   calMode: 'month',
   calYear: 2026,
-  calMonth: 11, // Dec 2026
+  calMonth: 11,
   calSelectedDate: '2026-12-28',
   // Plan editor state
-  planSubTab: 'templates', // 'templates' | 'rules'
+  planSubTab: 'templates',
   planSelectedDayId: state.templates[0]?.id || 'PUSH A',
   planSimBpPhase: 'none',
   planSimBpStage: 'BP1',
@@ -165,10 +154,10 @@ const ui = {
   // Library state
   libFilter: 'all',
   // Timer UI state
-  timerSubTab: 'picker', // 'picker' | 'running'
+  timerSubTab: 'picker',
   pickerSec: 180,
   selectedPresetId: 'tp_5',
-  // PAY editor draft
+  // PAY draft
   payDraft: createEmptyPayDraft(todayISO()),
 };
 
@@ -203,9 +192,9 @@ const timer = new TimerEngine(
   (snap) => {
     updateTimerDisplays(snap);
   },
-  (snap) => {
-    showToast(`⏰ 時間到！點 ■ 停止響鈴`);
-    updateTimerDisplays(snap);
+  () => {
+    showToast('時間到，請點擊停止');
+    updateTimerDisplays(timer.getSnapshot());
     if (ui.activeModule === 'fit' && ui.activeTab === 'timer') {
       ui.timerSubTab = 'running';
       renderMain();
@@ -219,7 +208,7 @@ function startRestTimer(seconds, label, contextText = '') {
   timer.start(seconds, label, contextText);
   ui.timerSubTab = 'running';
   updateTimerDisplays(timer.getSnapshot());
-  showToast(`⏱ ${formatShortMS(seconds)} · ${contextText || label}`);
+  showToast(`開始計時 ${formatShortMS(seconds)}`);
 }
 
 let lastMiniMode = '';
@@ -232,9 +221,9 @@ function updateTimerDisplays(snap) {
   miniTimerBar.classList.toggle('ringing', isRinging);
 
   if (showMini) {
-    miniTimerTime.textContent = isRinging ? '時間到！' : formatHMS(snap.remainingSec);
+    miniTimerTime.textContent = isRinging ? '時間到' : formatHMS(snap.remainingSec);
     miniTimerCtx.textContent = isRinging
-      ? `${snap.contextText || snap.label}（點擊 ■ 停止）`
+      ? `${snap.contextText || snap.label} · 點擊停止`
       : (snap.status === 'paused' ? '已暫停 · ' : '') + (snap.contextText || snap.label);
 
     const nextMode = isRinging ? 'ringing' : 'running';
@@ -243,7 +232,7 @@ function updateTimerDisplays(snap) {
       if (isRinging) {
         miniTimerControls.innerHTML = `
           <button class="mini-stop-square" id="miniBtnStopRing" aria-label="停止響鈴">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+            ${ICONS.stop(16)}
           </button>
         `;
         document.getElementById('miniBtnStopRing').addEventListener('click', () => {
@@ -266,7 +255,6 @@ function updateTimerDisplays(snap) {
     lastMiniMode = '';
   }
 
-  // Live DOM update inside running timer ring view
   if (ui.activeModule === 'fit' && ui.activeTab === 'timer' && ui.timerSubTab === 'running') {
     const timeEl = document.getElementById('ringTimeText');
     const fgEl = document.getElementById('ringFgCircle');
@@ -274,7 +262,7 @@ function updateTimerDisplays(snap) {
     if (timeEl) timeEl.textContent = formatHMS(snap.remainingSec);
     if (lblEl) {
       lblEl.textContent = isRinging
-        ? '時間到！點擊 ■ 停止'
+        ? '時間到 · 點擊停止'
         : snap.status === 'paused'
           ? `已暫停 · ${snap.contextText || snap.label}`
           : snap.contextText || snap.label;
@@ -395,7 +383,7 @@ function renderTopBar() {
     );
     topBarActions.innerHTML = `<span class="badge badge-main">${escapeHtml(tabPreview)}</span>`;
   } else if (ui.activeTab === 'library') {
-    topBarActions.innerHTML = `<button class="btn btn-sm btn-primary" id="btnAddExTop">＋ 動作</button>`;
+    topBarActions.innerHTML = `<button class="btn btn-sm btn-primary" id="btnAddExTop">${ICONS.plus(14)} 動作</button>`;
     document.getElementById('btnAddExTop').addEventListener('click', () => openExerciseFormSheet(null));
   } else if (ui.activeTab === 'calendar') {
     topBarActions.innerHTML = `<button class="btn btn-sm btn-secondary" id="btnCalToday">今天</button>`;
@@ -533,7 +521,7 @@ function renderTrainView() {
               />
               <span class="set-unit">次</span>
             </div>
-            <button class="set-check-btn" data-action="toggleSet" aria-label="完成此組">✓</button>
+            <button class="set-check-btn" data-action="toggleSet" aria-label="完成此組">${ICONS.check(15)}</button>
           </div>`
         )
         .join('');
@@ -544,7 +532,7 @@ function renderTrainView() {
         <div class="ex-card ${allDone ? 'all-done' : ''}" data-ex-idx="${exIdx}" data-drag-idx="${exIdx}">
           <div class="ex-card-head">
             <div style="display:flex;align-items:center;gap:4px;min-width:0;">
-              <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+              <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
               <div class="ex-title-wrap">
                 <div class="ex-title-line">
                   <span class="badge badge-${ex.category}">${cat.short}</span>
@@ -559,17 +547,17 @@ function renderTrainView() {
               </div>
             </div>
             <div class="ex-actions">
-              <button class="mini-icon-btn" data-action="toggleWarmup" data-ex-id="${ex.id}" title="熱身">🔥</button>
-              <button class="mini-icon-btn" data-action="swapEx" data-ex-idx="${exIdx}" title="調整">✎</button>
-              <button class="mini-icon-btn" data-action="removeEx" data-ex-idx="${exIdx}" title="移除">✕</button>
+              <button class="mini-icon-btn" data-action="toggleWarmup" data-ex-id="${ex.id}" title="熱身重量" aria-label="熱身重量">${ICONS.warmup(15)}</button>
+              <button class="mini-icon-btn" data-action="swapEx" data-ex-idx="${exIdx}" title="調整動作" aria-label="調整動作">${ICONS.edit(14)}</button>
+              <button class="mini-icon-btn" data-action="removeEx" data-ex-idx="${exIdx}" title="移除" aria-label="移除">${ICONS.close(14)}</button>
             </div>
           </div>
           ${warmupHtml}
           <div class="set-list">${setsHtml}</div>
           <div class="ex-card-footer">
             <div class="ex-footer-left">
-              <button class="btn btn-sm btn-secondary" data-action="addSet" data-ex-idx="${exIdx}">＋組</button>
-              <button class="btn btn-sm btn-secondary" data-action="delSet" data-ex-idx="${exIdx}">－組</button>
+              <button class="btn btn-sm btn-secondary" data-action="addSet" data-ex-idx="${exIdx}">${ICONS.plus(13)} 組</button>
+              <button class="btn btn-sm btn-secondary" data-action="delSet" data-ex-idx="${exIdx}">${ICONS.minus(13)} 組</button>
               ${
                 !ex.isBodyweight
                   ? `<button class="btn btn-sm btn-secondary" data-action="dropWeight" data-ex-idx="${exIdx}" data-drop="${dropStep}">-${dropStep}kg</button>`
@@ -577,7 +565,7 @@ function renderTrainView() {
               }
             </div>
             <button class="rest-launch-btn ${isPulse ? 'pulse' : ''}" data-action="startRest" data-ex-idx="${exIdx}">
-              ⏱ ${formatShortMS(ex.restSec)}
+              ${ICONS.hourglass(13)} ${formatShortMS(ex.restSec)}
             </button>
           </div>
         </div>
@@ -595,9 +583,9 @@ function renderTrainView() {
         <div>
           <label class="field-label">週次</label>
           <div class="week-stepper tabular">
-            <button id="btnWeekDec" aria-label="減少週次">−</button>
+            <button id="btnWeekDec" aria-label="減少週次">${ICONS.minus(14)}</button>
             <span class="week-val">W${draft.week}</span>
-            <button id="btnWeekInc" aria-label="增加週次">＋</button>
+            <button id="btnWeekInc" aria-label="增加週次">${ICONS.plus(14)}</button>
           </div>
         </div>
       </div>
@@ -649,14 +637,14 @@ function renderTrainView() {
     </div>
 
     <button class="btn btn-secondary btn-block" id="btnAddWorkoutEx" style="margin-bottom:10px;">
-      ＋ 新增動作
+      ${ICONS.plus(15)} 新增動作
     </button>
 
     <div class="card card-compact">
       <input type="text" id="trainNoteInput" placeholder="備註（選填）" value="${escapeHtml(draft.note || '')}" />
       <div class="save-bar">
-        <button class="btn btn-primary" id="btnSaveSession">儲存</button>
-        <button class="btn btn-secondary" id="btnSyncSession">☁️ 同步</button>
+        <button class="btn btn-primary" id="btnSaveSession">${ICONS.save(15)} 儲存</button>
+        <button class="btn btn-secondary" id="btnSyncSession">${ICONS.cloud(15)} 同步</button>
       </div>
     </div>
   `;
@@ -858,7 +846,6 @@ function bindTrainEvents() {
         restSec: libEx.defaultRestSec || 120,
         targetSets: libEx.defaultSets || 3,
         targetReps: libEx.defaultReps || 8,
-        bindRule: 'none',
         ruleNote: '',
         sets: Array.from({ length: libEx.defaultSets || 3 }, () => ({
           weight: libEx.isBodyweight ? 0 : libEx.workingWeight || 0,
@@ -939,6 +926,7 @@ async function handleSyncSessionFlow(sessionObj) {
     'FIT',
     state.settings.tabNamingFormat !== 'MMM'
   );
+  const includeAux = state.settings.syncIncludeAux !== false;
 
   if (state.settings.gasWebAppUrl && state.settings.gasWebAppUrl.trim()) {
     showToast(`同步至 ${targetTab}...`);
@@ -954,7 +942,7 @@ async function handleSyncSessionFlow(sessionObj) {
     }
   }
 
-  const tsv = sessionToTSV(sessionObj);
+  const tsv = sessionToTSV(sessionObj, includeAux);
   openSheet(
     `同步 (${targetTab})`,
     `
@@ -963,10 +951,10 @@ async function handleSyncSessionFlow(sessionObj) {
         <input type="url" id="quickGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(state.settings.gasWebAppUrl || '')}" />
       </div>
       <div style="display:flex;gap:8px;margin-bottom:12px;">
-        <button class="btn btn-primary" style="flex:1;" id="btnSaveAndSyncGas">儲存並同步</button>
-        <button class="btn btn-secondary" id="btnCopyTsvNow">複製 TSV</button>
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveAndSyncGas">${ICONS.cloud(15)} 儲存並同步</button>
+        <button class="btn btn-secondary" id="btnCopyTsvNow">${ICONS.copy(14)} 複製 TSV</button>
       </div>
-      <textarea rows="4" readonly style="font-family:monospace;font-size:12px;">${escapeHtml(tsv)}</textarea>
+      <textarea rows="5" readonly style="font-family:monospace;font-size:12px;">${escapeHtml(tsv)}</textarea>
     `,
     (body) => {
       body.querySelector('#btnCopyTsvNow').addEventListener('click', async () => {
@@ -1066,7 +1054,7 @@ function openEditWorkoutExSheet(exIdx) {
       </div>
       <div style="display:flex;gap:8px;margin-top:14px;">
         <button class="btn btn-primary" style="flex:1;" id="btnSaveExEdit">套用</button>
-        <button class="btn btn-secondary" style="flex:1;" id="btnSwapToAnother">⇄ 換動作</button>
+        <button class="btn btn-secondary" style="flex:1;" id="btnSwapToAnother">${ICONS.swap(14)} 換動作</button>
       </div>
     `,
     (body) => {
@@ -1111,9 +1099,9 @@ function getSundayWeekRange(isoDate) {
   const [y, m, d] = (isoDate || todayISO()).split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
   const start = new Date(dt);
-  start.setDate(dt.getDate() - dt.getDay()); // Sunday
+  start.setDate(dt.getDate() - dt.getDay());
   const end = new Date(start);
-  end.setDate(start.getDate() + 6); // Saturday
+  end.setDate(start.getDate() + 6);
   const fmt = (dateObj) =>
     `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
   return { startISO: fmt(start), endISO: fmt(end) };
@@ -1157,13 +1145,12 @@ function buildMonthCalendarHtml(sessionsByDate) {
   const month = ui.calMonth;
   const firstDay = new Date(year, month, 1);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const startOffset = firstDay.getDay(); // Sunday = 0 (日 一 二 三 四 五 六)
+  const startOffset = firstDay.getDay();
   const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
 
   const monthSessions = state.sessions.filter((s) => s.date.startsWith(monthPrefix));
   const maxWeek = monthSessions.reduce((m, s) => Math.max(m, Number(s.week) || 0), 0);
 
-  // Weekly sets for the Sun–Sat week containing ui.calSelectedDate
   const { startISO, endISO } = getSundayWeekRange(ui.calSelectedDate);
   const weekSessions = state.sessions.filter((s) => s.date >= startISO && s.date <= endISO);
   const weekSets = weekSessions.reduce(
@@ -1211,7 +1198,7 @@ function buildMonthCalendarHtml(sessionsByDate) {
     detailHtml = `
       <div class="card" style="text-align:center;">
         <div style="font-weight:700;margin-bottom:8px;">${ui.calSelectedDate}</div>
-        <button class="btn btn-primary btn-sm" id="btnBackdateLog">＋ 補登</button>
+        <button class="btn btn-primary btn-sm" id="btnBackdateLog">${ICONS.plus(14)} 補登</button>
       </div>
     `;
   } else {
@@ -1241,15 +1228,15 @@ function buildMonthCalendarHtml(sessionsByDate) {
               )
               .join('')}
             <div style="display:flex;gap:6px;margin-top:10px;">
-              <button class="btn btn-sm btn-primary" data-cal-edit="${s.id}">✎ 編輯</button>
-              <button class="btn btn-sm btn-secondary" data-cal-sync="${s.id}">☁️ 同步</button>
-              <button class="btn btn-sm btn-danger" data-cal-del="${s.id}">刪除</button>
+              <button class="btn btn-sm btn-primary" data-cal-edit="${s.id}">${ICONS.edit(13)} 編輯</button>
+              <button class="btn btn-sm btn-secondary" data-cal-sync="${s.id}">${ICONS.cloud(13)} 同步</button>
+              <button class="btn btn-sm btn-danger" data-cal-del="${s.id}">${ICONS.trash(13)} 刪除</button>
             </div>
           </div>
         `;
         })
         .join('') +
-      `<button class="btn btn-secondary btn-sm btn-block" id="btnBackdateLog">＋ 同日加練</button>`;
+      `<button class="btn btn-secondary btn-sm btn-block" id="btnBackdateLog">${ICONS.plus(14)} 同日加練</button>`;
   }
 
   return `
@@ -1270,9 +1257,9 @@ function buildMonthCalendarHtml(sessionsByDate) {
 
     <div class="card card-compact">
       <div class="cal-header">
-        <button class="icon-btn" id="btnPrevMonth">‹</button>
+        <button class="icon-btn" id="btnPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
         <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
-        <button class="icon-btn" id="btnNextMonth">›</button>
+        <button class="icon-btn" id="btnNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
       </div>
       <div class="cal-weekdays">
         <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
@@ -1419,9 +1406,9 @@ function buildYearCalendarHtml(sessionsByDate) {
   return `
     <div class="card card-compact">
       <div class="cal-header" style="margin-bottom:0;">
-        <button class="icon-btn" id="btnPrevYear">‹</button>
+        <button class="icon-btn" id="btnPrevYear" aria-label="上一年">${ICONS.chevronLeft(18)}</button>
         <div class="cal-month-title tabular">${year} 年 · ${yearSessions.length} 場</div>
-        <button class="icon-btn" id="btnNextYear">›</button>
+        <button class="icon-btn" id="btnNextYear" aria-label="下一年">${ICONS.chevronRight(18)}</button>
       </div>
     </div>
     <div class="year-grid">${monthsHtml}</div>
@@ -1449,11 +1436,11 @@ function bindYearCalendarEvents() {
   });
 }
 
-// ==================== TAB 3: PLAN EDITOR VIEW ====================
+// ==================== TAB 3: PLAN EDITOR VIEW (100% Decoupled!) ====================
 function renderPlanView() {
   let html = `
     <div class="segmented">
-      <button class="seg-btn ${ui.planSubTab === 'templates' ? 'active' : ''}" data-plan-sub="templates">訓練日</button>
+      <button class="seg-btn ${ui.planSubTab === 'templates' ? 'active' : ''}" data-plan-sub="templates">預設菜單</button>
       <button class="seg-btn ${ui.planSubTab === 'rules' ? 'active' : ''}" data-plan-sub="rules">動態規則</button>
     </div>
   `;
@@ -1499,15 +1486,13 @@ function buildTemplateEditorHtml() {
       const lib = byId[item.exerciseId];
       if (!lib) return '';
       const cat = CATEGORY_META[lib.category] || CATEGORY_META.aux;
-      const bindLabel = BIND_RULE_LABELS[item.bindRule || 'none'];
       return `
         <div class="plan-item-card" data-drag-idx="${idx}">
-          <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+          <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
           <div class="plan-item-main">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <span class="badge badge-${lib.category}">${cat.short}</span>
               <strong>${escapeHtml(lib.name)}</strong>
-              ${item.bindRule && item.bindRule !== 'none' ? `<span class="badge badge-cycle">${escapeHtml(bindLabel)}</span>` : ''}
             </div>
             <div class="plan-item-meta tabular">
               <span>${item.sets}×${item.reps}</span>
@@ -1516,8 +1501,8 @@ function buildTemplateEditorHtml() {
             </div>
           </div>
           <div style="display:flex;gap:4px;">
-            <button class="mini-icon-btn" data-tpl-edit="${idx}" title="編輯">✎</button>
-            <button class="mini-icon-btn" data-tpl-del="${idx}" title="移除">✕</button>
+            <button class="mini-icon-btn" data-tpl-edit="${idx}" title="編輯" aria-label="編輯">${ICONS.edit(14)}</button>
+            <button class="mini-icon-btn" data-tpl-del="${idx}" title="移除" aria-label="移除">${ICONS.close(14)}</button>
           </div>
         </div>
       `;
@@ -1537,8 +1522,8 @@ function buildTemplateEditorHtml() {
       <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-dim);">
         <span class="tabular">預設 <strong style="color:var(--text);">${baseSets}</strong> 組</span>
         <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm btn-secondary" id="btnAddNewTpl">＋ 新增</button>
-          <button class="btn btn-sm btn-danger" id="btnDeleteTpl" ${state.templates.length <= 1 ? 'disabled' : ''}>刪除</button>
+          <button class="btn btn-sm btn-secondary" id="btnAddNewTpl">${ICONS.plus(13)} 新增</button>
+          <button class="btn btn-sm btn-danger" id="btnDeleteTpl" ${state.templates.length <= 1 ? 'disabled' : ''}>${ICONS.trash(13)} 刪除</button>
         </div>
       </div>
     </div>
@@ -1568,7 +1553,7 @@ function buildTemplateEditorHtml() {
     <div id="planItemsList">${itemsHtml}</div>
 
     <div style="display:flex;gap:8px;margin-top:6px;">
-      <button class="btn btn-primary" style="flex:1;" id="btnAddTplItem">＋ 新增動作</button>
+      <button class="btn btn-primary" style="flex:1;" id="btnAddTplItem">${ICONS.plus(15)} 新增動作</button>
       <button class="btn btn-secondary" id="btnApplyTplToTrain">載入訓練</button>
     </div>
   `;
@@ -1634,22 +1619,9 @@ function bindTemplateEditorEvents() {
               <input type="number" id="tplItemReps" min="1" max="30" value="${item.reps}" />
             </div>
           </div>
-          <div class="field-row">
-            <div>
-              <label class="field-label">組休（秒）</label>
-              <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${item.restSec || lib?.defaultRestSec || 120}" />
-            </div>
-            <div>
-              <label class="field-label">動態綁定</label>
-              <select id="tplItemBind">
-                ${Object.entries(BIND_RULE_LABELS)
-                  .map(
-                    ([k, label]) =>
-                      `<option value="${k}" ${(item.bindRule || 'none') === k ? 'selected' : ''}>${label}</option>`
-                  )
-                  .join('')}
-              </select>
-            </div>
+          <div class="field-group">
+            <label class="field-label">組休（秒）</label>
+            <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${item.restSec || lib?.defaultRestSec || 120}" />
           </div>
           <button class="btn btn-primary btn-block" id="btnSaveTplItem">儲存</button>
         `,
@@ -1658,7 +1630,6 @@ function bindTemplateEditorEvents() {
             item.sets = Math.max(1, Number(body.querySelector('#tplItemSets').value) || 3);
             item.reps = Math.max(1, Number(body.querySelector('#tplItemReps').value) || 8);
             item.restSec = Math.max(15, Number(body.querySelector('#tplItemRest').value) || 120);
-            item.bindRule = body.querySelector('#tplItemBind').value;
             saveState();
             closeSheet();
             renderMain();
@@ -1675,7 +1646,6 @@ function bindTemplateEditorEvents() {
         sets: libEx.defaultSets || 3,
         reps: libEx.defaultReps || 8,
         restSec: libEx.defaultRestSec || 120,
-        bindRule: 'none',
       });
       saveState();
       closeSheet();
@@ -1756,8 +1726,29 @@ function bindTemplateEditorEvents() {
   });
 }
 
+function renderExerciseOptions(selectedId, preferredCat = null) {
+  const list = preferredCat
+    ? [
+        ...state.exercises.filter((e) => e.category === preferredCat),
+        ...state.exercises.filter((e) => e.category !== preferredCat),
+      ]
+    : state.exercises;
+
+  return (
+    `<option value="">無</option>` +
+    list
+      .map(
+        (e) =>
+          `<option value="${e.id}" ${selectedId === e.id ? 'selected' : ''}>${escapeHtml(e.name)}</option>`
+      )
+      .join('')
+  );
+}
+
 function buildPenggeRulesEditorHtml() {
-  const list = state.penggeRules[ui.ruleLift][ui.rulePhase] || [];
+  const liftCfg = state.penggeRules[ui.ruleLift];
+  const list = liftCfg[ui.rulePhase] || [];
+
   return `
     <div class="card card-compact">
       <div class="field-row" style="margin-bottom:0;">
@@ -1769,6 +1760,30 @@ function buildPenggeRulesEditorHtml() {
           <option value="volume" ${ui.rulePhase === 'volume' ? 'selected' : ''}>儲備期</option>
           <option value="peaking" ${ui.rulePhase === 'peaking' ? 'selected' : ''}>轉化期</option>
         </select>
+      </div>
+    </div>
+
+    <!-- Decoupled Plan Target & Auxiliaries Picker (lives purely inside Dynamic Rules!) -->
+    <div class="card card-compact cycle-card">
+      <div class="field-row">
+        <div>
+          <label class="field-label">對應主項</label>
+          <select id="ruleMainEx">${renderExerciseOptions(liftCfg.mainExerciseId, 'main')}</select>
+        </div>
+        <div>
+          <label class="field-label">對應變式</label>
+          <select id="ruleVarEx">${renderExerciseOptions(liftCfg.variantExerciseId, 'variant')}</select>
+        </div>
+      </div>
+      <div class="field-row" style="margin-bottom:0;">
+        <div>
+          <label class="field-label">輔項 1（先減）</label>
+          <select id="ruleAux1Ex">${renderExerciseOptions(liftCfg.aux1ExerciseId, 'aux')}</select>
+        </div>
+        <div>
+          <label class="field-label">輔項 2（後留）</label>
+          <select id="ruleAux2Ex">${renderExerciseOptions(liftCfg.aux2ExerciseId, 'aux')}</select>
+        </div>
       </div>
     </div>
 
@@ -1800,11 +1815,13 @@ function buildPenggeRulesEditorHtml() {
       )
       .join('')}
 
-    <button class="btn btn-secondary btn-sm btn-block" id="btnResetRules">↺ 重置預設</button>
+    <button class="btn btn-secondary btn-sm btn-block" id="btnResetRules">${ICONS.reset(14)} 重置預設</button>
   `;
 }
 
 function bindPenggeRulesEvents() {
+  const liftCfg = state.penggeRules[ui.ruleLift];
+
   document.getElementById('ruleLiftSel').addEventListener('change', (e) => {
     ui.ruleLift = e.target.value;
     renderMain();
@@ -1812,6 +1829,23 @@ function bindPenggeRulesEvents() {
   document.getElementById('rulePhaseSel').addEventListener('change', (e) => {
     ui.rulePhase = e.target.value;
     renderMain();
+  });
+
+  document.getElementById('ruleMainEx').addEventListener('change', (e) => {
+    liftCfg.mainExerciseId = e.target.value;
+    saveState();
+  });
+  document.getElementById('ruleVarEx').addEventListener('change', (e) => {
+    liftCfg.variantExerciseId = e.target.value;
+    saveState();
+  });
+  document.getElementById('ruleAux1Ex').addEventListener('change', (e) => {
+    liftCfg.aux1ExerciseId = e.target.value;
+    saveState();
+  });
+  document.getElementById('ruleAux2Ex').addEventListener('change', (e) => {
+    liftCfg.aux2ExerciseId = e.target.value;
+    saveState();
   });
 
   mainView.querySelectorAll('.rule-row-card input').forEach((inp) => {
@@ -1836,7 +1870,7 @@ function bindPenggeRulesEvents() {
   });
 }
 
-// ==================== TAB 4: LIBRARY VIEW (Clean Compact + Tap to Expand!) ====================
+// ==================== TAB 4: LIBRARY VIEW ====================
 function renderLibraryView() {
   const filtered =
     ui.libFilter === 'all'
@@ -1891,7 +1925,7 @@ function renderLibraryView() {
                 : `<div style="font-size:12.5px;color:var(--text-dim);margin-bottom:8px;">徒手動作</div>`
             }
             <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-              <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">✎ 編輯</button>
+              <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">${ICONS.edit(13)} 編輯</button>
             </div>
           </div>
         `;
@@ -1901,13 +1935,13 @@ function renderLibraryView() {
         <div class="lib-card ${expanded ? 'expanded' : ''}" data-lib-id="${ex.id}" data-drag-idx="${idx}">
           <div class="lib-summary-row">
             <div class="lib-summary-left">
-              <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+              <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
               <span class="badge badge-${ex.category}">${cat.short}</span>
               <strong style="font-size:15.5px;">${escapeHtml(ex.name)}</strong>
             </div>
             <div class="lib-summary-right tabular">
               <span><strong style="color:var(--text);">${weightText}</strong> · ${ex.defaultSets}×${ex.defaultReps}</span>
-              <span class="badge badge-unsync">⏱ ${formatShortMS(ex.defaultRestSec)}</span>
+              <span class="badge badge-unsync">${ICONS.hourglass(11)} ${formatShortMS(ex.defaultRestSec)}</span>
             </div>
           </div>
           ${detailHtml}
@@ -1944,7 +1978,6 @@ function renderLibraryView() {
           renderMain();
         }
       } else {
-        // Reorder within the filtered category slice while preserving global order of other categories
         const indices = [];
         state.exercises.forEach((ex, i) => {
           if (ex.category === ui.libFilter) indices.push(i);
@@ -2109,7 +2142,7 @@ function renderTimerView() {
             <div class="ring-time tabular" id="ringTimeText">${formatHMS(hasActive ? snap.remainingSec : ui.pickerSec)}</div>
             <div class="ring-label" id="ringContextLabel">${
               isRinging
-                ? '時間到！點擊 ■ 停止'
+                ? '時間到 · 點擊停止'
                 : hasActive
                   ? escapeHtml(snap.contextText || snap.label)
                   : '尚未啟動'
@@ -2131,18 +2164,12 @@ function renderTimerView() {
           ${
             isRinging
               ? `<button class="timer-stop-fab" id="btnTimerStopSquare" aria-label="停止響鈴">
-                  <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
-                    <rect x="5" y="5" width="14" height="14" rx="2.5"/>
-                  </svg>
+                  ${ICONS.stop(26)}
                 </button>`
               : `
                 <button class="btn btn-secondary" id="btnTimerStopReset" style="border-radius:999px;padding:12px 20px;">重置</button>
                 <button class="timer-play-fab" id="btnTimerTogglePlay" aria-label="播放或暫停">
-                  ${
-                    snap.status === 'running'
-                      ? `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/></svg>`
-                      : `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>`
-                  }
+                  ${snap.status === 'running' ? ICONS.pause(26) : ICONS.play(26)}
                 </button>
                 <button class="btn btn-secondary" id="btnBackToPicker" style="border-radius:999px;padding:12px 20px;">捷徑</button>
               `
@@ -2185,7 +2212,6 @@ function renderTimerView() {
     return;
   }
 
-  // PICKER + PRESETS (with Drag-to-Reorder!)
   const hh = Math.floor(ui.pickerSec / 3600);
   const mm = Math.floor((ui.pickerSec % 3600) / 60);
   const ss = ui.pickerSec % 60;
@@ -2196,12 +2222,12 @@ function renderTimerView() {
       (p, idx) => `
       <div class="preset-card ${ui.selectedPresetId === p.id ? 'selected' : ''}" data-preset-id="${p.id}" data-drag-idx="${idx}">
         <div style="display:flex;align-items:center;gap:8px;">
-          <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+          <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
           <div class="preset-label">${escapeHtml(p.label)}</div>
         </div>
         <div class="preset-right">
           <span class="preset-time tabular">${formatHMS(p.seconds)}</span>
-          <button class="mini-icon-btn" data-preset-edit="${p.id}" title="編輯">⋯</button>
+          <button class="mini-icon-btn" data-preset-edit="${p.id}" title="編輯" aria-label="編輯">${ICONS.more(15)}</button>
         </div>
       </div>
     `
@@ -2233,16 +2259,14 @@ function renderTimerView() {
 
     <div class="section-header">
       <span class="section-title" style="font-size:15px;color:#E4E4EA;">計時器捷徑</span>
-      <button class="icon-btn" id="btnAddTimerPreset" style="font-size:24px;" aria-label="新增計時捷徑">＋</button>
+      <button class="icon-btn" id="btnAddTimerPreset" aria-label="新增計時捷徑">${ICONS.plus(22)}</button>
     </div>
 
     <div id="presetListWrap">${presetsHtml}</div>
 
     <div class="timer-fab-wrap">
       <button class="timer-play-fab" id="btnStartPickerTimer" aria-label="開始計時">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
-          <path d="M8 5.5v13l11-6.5z"/>
-        </svg>
+        ${ICONS.play(26)}
       </button>
     </div>
   `;
@@ -2386,7 +2410,7 @@ function openTimerPresetSheet(preset) {
   );
 }
 
-// ==================== SIDEBAR MODULE: PAY (Dynamic Items + Full Past Editing) ====================
+// ==================== SIDEBAR MODULE: PAY ====================
 function getPayEntrySum(entry) {
   const meals = (Number(entry.breakfast) || 0) + (Number(entry.lunch) || 0) + (Number(entry.dinner) || 0);
   const extras = (entry.items || []).reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
@@ -2413,7 +2437,7 @@ function renderPayModule() {
         </select>
         <input type="number" class="tabular" data-pfield="amount" placeholder="金額" value="${it.amount || ''}" />
         <input type="text" data-pfield="note" placeholder="備註" value="${escapeHtml(it.note || '')}" />
-        <button class="mini-icon-btn" data-pdel="${idx}" title="刪除">✕</button>
+        <button class="mini-icon-btn" data-pdel="${idx}" aria-label="刪除">${ICONS.close(13)}</button>
       </div>
     `
     )
@@ -2454,18 +2478,18 @@ function renderPayModule() {
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
-        <span class="field-label" style="margin:0;">消費項目（購物 / 繳費 / 其他）</span>
-        <button class="btn btn-sm btn-secondary" id="btnAddPayItem">＋ 新增項目</button>
+        <span class="field-label" style="margin:0;">消費項目</span>
+        <button class="btn btn-sm btn-secondary" id="btnAddPayItem">${ICONS.plus(13)} 新增項目</button>
       </div>
-      <div id="payItemsWrap">${dynamicRowsHtml || '<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">無額外項目，點右上方新增</div>'}</div>
+      <div id="payItemsWrap">${dynamicRowsHtml || '<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">無額外項目</div>'}</div>
 
       <div style="display:flex;gap:8px;margin-top:8px;">
-        <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${draft.editingId ? '更新紀錄' : '儲存'}</button>
-        <button class="btn btn-secondary" id="btnSyncPay">☁️ 同步</button>
+        <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${ICONS.save(14)} ${draft.editingId ? '更新紀錄' : '儲存'}</button>
+        <button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步</button>
       </div>
     </div>
 
-    <div class="section-header"><span class="section-title">歷史紀錄（點擊編輯）</span></div>
+    <div class="section-header"><span class="section-title">歷史紀錄</span></div>
     ${sortedEntries
       .map((p) => {
         const { total } = getPayEntrySum(p);
@@ -2484,8 +2508,8 @@ function renderPayModule() {
             <strong class="tabular">${p.date}</strong>
             <div style="display:flex;align-items:center;gap:8px;">
               <strong class="tabular" style="color:var(--accent);">$${total.toLocaleString()}</strong>
-              <button class="mini-icon-btn" data-pay-edit="${p.id}" title="編輯">✎</button>
-              <button class="mini-icon-btn" data-pay-del="${p.id}" title="刪除">✕</button>
+              <button class="mini-icon-btn" data-pay-edit="${p.id}" aria-label="編輯">${ICONS.edit(13)}</button>
+              <button class="mini-icon-btn" data-pay-del="${p.id}" aria-label="刪除">${ICONS.close(13)}</button>
             </div>
           </div>
           <div style="font-size:12.5px;color:var(--text-dim);margin-top:4px;">
@@ -2529,7 +2553,7 @@ function bindPayEvents() {
     const existing = state.payEntries.find((p) => p.date === newDate);
     if (existing && existing.id !== draft.editingId) {
       loadPayEntryIntoDraft(existing);
-      showToast(`已載入 ${newDate} 紀錄`);
+      showToast(`已載入 ${newDate}`);
       return;
     }
     draft.date = newDate;
@@ -2637,7 +2661,7 @@ function bindPayEvents() {
   });
 }
 
-// ==================== SIDE DRAWER ====================
+// ==================== SIDE DRAWER (Zero Emojis!) ====================
 function renderDrawer() {
   const s = state.settings;
   const minProt = (s.bodyWeight * 1.6).toFixed(1);
@@ -2646,14 +2670,16 @@ function renderDrawer() {
 
   drawerBody.innerHTML = `
     <button class="drawer-nav-btn ${ui.activeModule === 'fit' ? 'active' : ''}" id="drModFit">
-      <span>🏋️ FIT 訓練</span>
+      <span class="inline-icon-label">${ICONS.dumbbell(17)} FIT 訓練</span>
     </button>
     <button class="drawer-nav-btn ${ui.activeModule === 'pay' ? 'active' : ''}" id="drModPay">
-      <span>💰 PAY 記帳</span>
+      <span class="inline-icon-label">${ICONS.wallet(17)} PAY 記帳</span>
     </button>
 
     <div class="card card-compact" style="margin-top:12px;">
-      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">☁️ 試算表同步 (${escapeHtml(sampleTab)})</div>
+      <div class="inline-icon-label" style="font-weight:700;font-size:13.5px;margin-bottom:8px;">
+        ${ICONS.cloud(15)} 試算表同步 (${escapeHtml(sampleTab)})
+      </div>
       <div class="field-group">
         <label class="field-label">分頁格式</label>
         <select id="drTabFmt">
@@ -2662,17 +2688,25 @@ function renderDrawer() {
         </select>
       </div>
       <div class="field-group">
-        <label class="field-label">Apps Script URL</label>
-        <input type="url" id="drGasUrl" placeholder=".../exec" value="${escapeHtml(s.gasWebAppUrl || '')}" />
+        <label class="field-label">Apps Script 網址</label>
+        <input type="url" id="drGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(s.gasWebAppUrl || '')}" />
       </div>
+      <label class="switch-row" style="cursor:pointer;padding-top:2px;margin-bottom:8px;">
+        <span>同步包含輔項</span>
+        <input type="checkbox" id="drSyncAux" ${s.syncIncludeAux !== false ? 'checked' : ''} style="width:18px;height:18px;" />
+      </label>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm btn-primary" style="flex:1;" id="drSaveSync">儲存</button>
-        <button class="btn btn-sm btn-secondary" id="drExportJson">備份</button>
+        <button class="btn btn-sm btn-primary" style="flex:1;" id="drSaveSync">${ICONS.save(13)} 儲存設定</button>
+        <button class="btn btn-sm btn-secondary" id="drExportJson" title="下載本機資料備份">${ICONS.download(13)} 備份</button>
+        <button class="btn btn-sm btn-secondary" id="drImportJson" title="從備份檔還原">${ICONS.upload(13)} 還原</button>
       </div>
+      <input type="file" id="drImportFile" accept="application/json" class="hidden" />
     </div>
 
     <div class="card card-compact">
-      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">📏 身體數據</div>
+      <div class="inline-icon-label" style="font-weight:700;font-size:13.5px;margin-bottom:8px;">
+        ${ICONS.body(15)} 身體數據
+      </div>
       <div class="field-row">
         <div><label class="field-label">體重 (kg)</label><input type="number" step="0.1" id="drBw" value="${s.bodyWeight}" /></div>
         <div><label class="field-label">腰圍 (cm)</label><input type="number" step="0.1" id="drWaist" value="${s.waistCm}" /></div>
@@ -2700,7 +2734,7 @@ function renderDrawer() {
       </label>
     </div>
 
-    <button class="btn btn-danger btn-sm btn-block" id="drResetAll">↺ 重置初始資料</button>
+    <button class="btn btn-danger btn-sm btn-block" id="drResetAll">${ICONS.reset(14)} 重置初始資料</button>
   `;
 
   document.getElementById('drModFit').addEventListener('click', () => {
@@ -2717,12 +2751,18 @@ function renderDrawer() {
   document.getElementById('drSaveSync').addEventListener('click', () => {
     state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
     state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
+    state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
     state.settings.bodyWeight = Number(document.getElementById('drBw').value) || 57.5;
     state.settings.waistCm = Number(document.getElementById('drWaist').value) || 72.0;
     saveState();
     renderDrawer();
     renderTopBar();
-    showToast('已儲存');
+    showToast('設定已儲存');
+  });
+
+  document.getElementById('drSyncAux').addEventListener('change', (e) => {
+    state.settings.syncIncludeAux = e.target.checked;
+    saveState();
   });
 
   document.getElementById('drPlate').addEventListener('change', (e) => {
@@ -2749,6 +2789,33 @@ function renderDrawer() {
     a.download = `syncfit-backup-${todayISO()}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast('已下載 JSON 備份檔');
+  });
+
+  const fileInput = document.getElementById('drImportFile');
+  document.getElementById('drImportJson').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (!parsed.exercises || !parsed.templates) throw new Error('格式不符');
+        state = {
+          ...state,
+          ...parsed,
+          settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
+        };
+        saveState();
+        closeDrawer();
+        renderAll();
+        showToast('已從備份還原');
+      } catch {
+        showToast('備份檔格式錯誤');
+      }
+    };
+    reader.readAsText(file);
   });
 
   document.getElementById('drResetAll').addEventListener('click', () => {

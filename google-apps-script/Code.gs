@@ -3,8 +3,9 @@
  *
  * 支援：
  * - 自動檢查當月分頁（27JAN FIT / 27NOV FIT / 27JAN PAY），不存在即複製對應 TEMPLATE 並移至最左
- * - FIT 訓練紀錄對齊 DEC FIT 欄位寫入（週次 / 日期 / 訓練日 / 項目 / 1~8組）
- * - PAY 記帳支援動態多個「購物 / 繳費 / 其他」項目與備註，對齊 DEC PAY 雙列（金額 / 備註）寫入
+ * - FIT 訓練紀錄：沿用 DEC FIT 欄位結構（週次 / 日期 / 訓練日 / 項目 / 1~8組，每格「重量,次數」），
+ *   動態依當天實際動作數（3 行或含輔項 6~8 行）連續寫入，並在每天第一列加上分隔線
+ * - PAY 記帳：支援動態多個「購物 / 繳費 / 其他」項目與備註，對齊 DEC PAY 雙列（金額 / 備註）寫入
  */
 
 function doPost(e) {
@@ -80,7 +81,13 @@ function handleSyncWorkout(ss, payload) {
   }
 
   var writeStartRow = startSearchRow + lastUsedOffset + 1;
-  sheet.getRange(writeStartRow, 1, rows.length, 12).setValues(rows);
+  var writeRange = sheet.getRange(writeStartRow, 1, rows.length, 12);
+  writeRange.setValues(rows);
+
+  // Add a clean top border on the first row of each workout day for readability
+  sheet
+    .getRange(writeStartRow, 1, 1, 12)
+    .setBorder(true, null, null, null, null, null, '#9CA3AF', SpreadsheetApp.BorderStyle.SOLID);
 
   return { tab: targetTab, startRow: writeStartRow, rowsWritten: rows.length };
 }
@@ -104,7 +111,6 @@ function handleSyncPay(ss, payload) {
     else others.push(it);
   }
 
-  // Merge overflow items into slot 3 / 其他 cleanly so nothing is lost
   function slotAmount(list, idx, mergeRest) {
     if (idx >= list.length) return '';
     if (!mergeRest) return list[idx].amount || '';
@@ -136,7 +142,6 @@ function handleSyncPay(ss, payload) {
   }
   if (targetRow === -1) targetRow = lastRow + 1;
 
-  // Columns A..L: 日期 | 項目 | 早餐 | 午餐 | 晚餐 | 購物1 | 購物2 | 購物3 | 繳費1 | 繳費2 | 繳費3 | 其他
   sheet.getRange(targetRow, 1, 1, 12).setValues([[
     dateFormatted,
     '金額',
