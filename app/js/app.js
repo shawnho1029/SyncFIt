@@ -136,6 +136,7 @@ const ui = {
   activeTab: 'train',
   expandedWarmupIds: new Set(),
   expandedLibIds: new Set(),
+  collapsedWorkoutIds: new Set(),
   lastCheckedExId: null,
   // Calendar state
   calMode: 'month',
@@ -435,13 +436,18 @@ function renderTrainView() {
     0
   );
 
+  const formatStageOpt = (r, phase) =>
+    phase === 'peaking' || r.code.includes('×') || r.code.includes('PR')
+      ? r.code
+      : `${r.code} · ${r.mainSets}×${r.mainReps}`;
+
   const bpStageOptions =
     draft.cycleSelection.bpPhase === 'none'
       ? '<option value="">—</option>'
       : (state.penggeRules.BP[draft.cycleSelection.bpPhase] || [])
           .map(
             (r) =>
-              `<option value="${r.id}" ${draft.cycleSelection.bpStageId === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`
+              `<option value="${r.id}" ${draft.cycleSelection.bpStageId === r.id ? 'selected' : ''}>${escapeHtml(formatStageOpt(r, draft.cycleSelection.bpPhase))}</option>`
           )
           .join('');
 
@@ -451,7 +457,7 @@ function renderTrainView() {
       : (state.penggeRules.SQ[draft.cycleSelection.sqPhase] || [])
           .map(
             (r) =>
-              `<option value="${r.id}" ${draft.cycleSelection.sqStageId === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`
+              `<option value="${r.id}" ${draft.cycleSelection.sqStageId === r.id ? 'selected' : ''}>${escapeHtml(formatStageOpt(r, draft.cycleSelection.sqPhase))}</option>`
           )
           .join('');
 
@@ -465,13 +471,15 @@ function renderTrainView() {
   const exercisesHtml = draft.exercises
     .map((ex, exIdx) => {
       const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
-      const allDone = ex.sets.length > 0 && ex.sets.every((s) => s.done);
+      const exDoneCount = ex.sets.filter((s) => s.done).length;
+      const allDone = ex.sets.length > 0 && exDoneCount === ex.sets.length;
+      const isCollapsed = ui.collapsedWorkoutIds.has(ex.id);
       const lib = exLibById[ex.exerciseId];
       const baseWeight = Number(lib?.workingWeight) || Number(ex.sets[0]?.weight) || 0;
       const baseSets = Number(lib?.defaultSets) || ex.sets.length;
       const baseReps = Number(lib?.defaultReps) || Number(ex.sets[0]?.reps) || ex.targetReps || 5;
       const metrics = calculateMetrics(baseWeight, baseSets, baseReps, state.settings.plateStep);
-      const showWarmup = ui.expandedWarmupIds.has(ex.id);
+      const showWarmup = !isCollapsed && ui.expandedWarmupIds.has(ex.id);
       const isPulse = ui.lastCheckedExId === ex.id;
 
       const warmupHtml = showWarmup
@@ -527,11 +535,12 @@ function renderTrainView() {
         .join('');
 
       const dropStep = ex.name.includes('蹲') || ex.name.includes('硬拉') ? 5 : 2.5;
+      const topWeight = ex.isBodyweight ? '徒手' : `${formatKg(ex.sets[0]?.weight || 0)}kg`;
 
       return `
-        <div class="ex-card ${allDone ? 'all-done' : ''}" data-ex-idx="${exIdx}" data-drag-idx="${exIdx}">
+        <div class="ex-card ${allDone ? 'all-done' : ''} ${isCollapsed ? 'collapsed' : ''}" data-ex-idx="${exIdx}" data-drag-idx="${exIdx}">
           <div class="ex-card-head">
-            <div style="display:flex;align-items:center;gap:4px;min-width:0;">
+            <div class="ex-head-toggle" data-action="toggleCollapse" data-ex-id="${ex.id}">
               <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
               <div class="ex-title-wrap">
                 <div class="ex-title-line">
@@ -540,19 +549,30 @@ function renderTrainView() {
                   ${ex.ruleNote ? `<span class="badge badge-cycle">${escapeHtml(ex.ruleNote)}</span>` : ''}
                 </div>
                 <div class="ex-sub tabular">
-                  <span>${ex.sets.length} 組</span>
-                  <span>·</span>
-                  <span>休 ${formatShortMS(ex.restSec)}</span>
+                  ${
+                    isCollapsed
+                      ? `<span>${topWeight}</span><span>·</span><span>休 ${formatShortMS(ex.restSec)}</span>`
+                      : `<span>${ex.sets.length} 組</span><span>·</span><span>休 ${formatShortMS(ex.restSec)}</span>`
+                  }
                 </div>
               </div>
             </div>
             <div class="ex-actions">
-              <button class="mini-icon-btn" data-action="toggleWarmup" data-ex-id="${ex.id}" title="熱身重量" aria-label="熱身重量">${ICONS.warmup(15)}</button>
-              <button class="mini-icon-btn" data-action="swapEx" data-ex-idx="${exIdx}" title="調整動作" aria-label="調整動作">${ICONS.edit(14)}</button>
-              <button class="mini-icon-btn" data-action="removeEx" data-ex-idx="${exIdx}" title="移除" aria-label="移除">${ICONS.close(14)}</button>
+              ${
+                isCollapsed
+                  ? `<span class="ex-done-pill tabular ${allDone ? 'complete' : ''}">${exDoneCount}/${ex.sets.length}</span>
+                     <button class="mini-icon-btn" data-action="toggleCollapse" data-ex-id="${ex.id}" title="展開" aria-label="展開">${ICONS.chevronDown(15)}</button>`
+                  : `<button class="mini-icon-btn" data-action="toggleWarmup" data-ex-id="${ex.id}" title="熱身重量" aria-label="熱身重量">${ICONS.warmup(15)}</button>
+                     <button class="mini-icon-btn" data-action="swapEx" data-ex-idx="${exIdx}" title="調整動作" aria-label="調整動作">${ICONS.edit(14)}</button>
+                     <button class="mini-icon-btn" data-action="removeEx" data-ex-idx="${exIdx}" title="移除" aria-label="移除">${ICONS.close(14)}</button>
+                     <button class="mini-icon-btn" data-action="toggleCollapse" data-ex-id="${ex.id}" title="摺疊" aria-label="摺疊">${ICONS.chevronUp(15)}</button>`
+              }
             </div>
           </div>
-          ${warmupHtml}
+          ${
+            isCollapsed
+              ? ''
+              : `${warmupHtml}
           <div class="set-list">${setsHtml}</div>
           <div class="ex-card-footer">
             <div class="ex-footer-left">
@@ -567,7 +587,8 @@ function renderTrainView() {
             <button class="rest-launch-btn ${isPulse ? 'pulse' : ''}" data-action="startRest" data-ex-idx="${exIdx}">
               ${ICONS.hourglass(13)} ${formatShortMS(ex.restSec)}
             </button>
-          </div>
+          </div>`
+          }
         </div>
       `;
     })
@@ -778,6 +799,15 @@ function bindTrainEvents() {
         }
       }
       saveState();
+      renderMain();
+      return;
+    }
+
+    if (action === 'toggleCollapse') {
+      if (e.target.closest('.drag-handle')) return;
+      const id = btn.dataset.exId;
+      if (ui.collapsedWorkoutIds.has(id)) ui.collapsedWorkoutIds.delete(id);
+      else ui.collapsedWorkoutIds.add(id);
       renderMain();
       return;
     }
@@ -1541,12 +1571,12 @@ function buildTemplateEditorHtml() {
       <div class="field-row" style="margin-bottom:0;">
         <select id="simBpSelect">
           <option value="none:">BP 預覽：無</option>
-          ${state.penggeRules.BP.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimBpPhase === 'volume' && ui.planSimBpStage === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`).join('')}
+          ${state.penggeRules.BP.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimBpPhase === 'volume' && ui.planSimBpStage === r.id ? 'selected' : ''}>${r.code} · ${r.mainSets}×${r.mainReps}</option>`).join('')}
           ${state.penggeRules.BP.peaking.map((r) => `<option value="peaking:${r.id}" ${ui.planSimBpPhase === 'peaking' && ui.planSimBpStage === r.id ? 'selected' : ''}>${r.code}</option>`).join('')}
         </select>
         <select id="simSqSelect">
           <option value="none:">SQ 預覽：無</option>
-          ${state.penggeRules.SQ.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimSqPhase === 'volume' && ui.planSimSqStage === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`).join('')}
+          ${state.penggeRules.SQ.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimSqPhase === 'volume' && ui.planSimSqStage === r.id ? 'selected' : ''}>${r.code} · ${r.mainSets}×${r.mainReps}</option>`).join('')}
           ${state.penggeRules.SQ.peaking.map((r) => `<option value="peaking:${r.id}" ${ui.planSimSqPhase === 'peaking' && ui.planSimSqStage === r.id ? 'selected' : ''}>${r.code}</option>`).join('')}
         </select>
       </div>

@@ -28,6 +28,8 @@ export const ICONS = {
   more: (s = 16) => svg('<circle cx="6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.3" fill="currentColor" stroke="none"/>', s),
   chevronLeft: (s = 18) => svg('<polyline points="15 18 9 12 15 6"/>', s),
   chevronRight: (s = 18) => svg('<polyline points="9 18 15 12 9 6"/>', s),
+  chevronDown: (s = 16) => svg('<polyline points="6 9 12 15 18 9"/>', s),
+  chevronUp: (s = 16) => svg('<polyline points="18 15 12 9 6 15"/>', s),
   save: (s = 15) => svg('<path d="M5 4h11l3 3v13H5z"/><path d="M9 4v5h6V4"/><path d="M9 20v-6h6v6"/>', s),
   download: (s = 15) => svg('<path d="M12 4v11"/><polyline points="7 11 12 16 17 11"/><path d="M4 20h16"/>', s),
   upload: (s = 15) => svg('<path d="M12 16V5"/><polyline points="7 9 12 4 17 9"/><path d="M4 20h16"/>', s),
