@@ -1,10 +1,10 @@
 /**
- * Google Sheets Sync & Export Adapter
+ * Google Sheets Monthly Sync & Export Adapter
  *
- * Writes rows matching DEC FIT's exact column schema:
- *   週次 | 日期 | 訓練日 | 項目 | 第1組 | 第2組 | ... | 第8組
- *   Each set cell uses "重量,次數" (e.g. "47.5,5") or "次數." for bodyweight (e.g. "5.").
- * Supports optional filtering of auxiliary lifts via settings.syncIncludeAux.
+ * Syncs an ENTIRE MONTH at a time so:
+ *  - Editing any existing day updates it in place (zero duplicates!)
+ *  - Variable exercise counts per day (3, 5, 8...) merge cleanly in Google Sheets
+ *  - Format per row: 週次 | 日期 | 訓練日 | 項目 | 第1~8組 (重量,次數) | 備註
  */
 
 const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -51,42 +51,48 @@ export function sessionToSheetRows(session, includeAux = true) {
       idx === 0 ? `${session.dayType}${tagSuffix}` : '',
       ex.name,
       ...setsCols,
+      idx === 0 ? (session.note || '') : '',
     ];
   });
 }
 
-export function sessionToTSV(session, includeAux = true) {
-  return sessionToSheetRows(session, includeAux)
+export function getMonthSessionsSorted(allSessions, monthPrefix) {
+  return allSessions
+    .filter((s) => (s.date || '').startsWith(monthPrefix))
+    .sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
+}
+
+export function monthSessionsToTSV(sessions, includeAux = true) {
+  return sessions
+    .flatMap((s) => sessionToSheetRows(s, includeAux))
     .map((row) => row.join('\t'))
     .join('\n');
 }
 
-export async function syncSessionToGAS(webAppUrl, session, settings) {
+export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, settings) {
   if (!webAppUrl || !webAppUrl.trim()) {
     throw new Error('尚未設定 Apps Script 網址');
   }
 
   const targetTab = getMonthlyTabName(
-    session.date,
+    `${monthPrefix}-01`,
     'FIT',
     settings.tabNamingFormat !== 'MMM'
   );
-
   const includeAux = settings.syncIncludeAux !== false;
+  const monthSessions = getMonthSessionsSorted(allSessions, monthPrefix);
 
   const payload = {
-    action: 'syncWorkout',
+    action: 'syncFitMonth',
     spreadsheetId: settings.spreadsheetId,
     targetTab,
-    templateTab: 'FIT TEMPLATE',
-    session: {
-      id: session.id,
-      date: session.date,
-      week: session.week,
-      dayType: session.dayType,
-      cycleTags: (session.cycleTags || []).map((t) => t.code),
-      rows: sessionToSheetRows(session, includeAux),
-    },
+    sessions: monthSessions.map((s) => ({
+      id: s.id,
+      date: s.date,
+      week: s.week,
+      dayType: s.dayType,
+      rows: sessionToSheetRows(s, includeAux),
+    })),
   };
 
   const res = await fetch(webAppUrl.trim(), {
@@ -101,26 +107,29 @@ export async function syncSessionToGAS(webAppUrl, session, settings) {
 
   const data = await res.json().catch(() => ({ ok: true }));
   if (data.error) throw new Error(data.error);
-  return { ...data, targetTab };
+  return { ...data, targetTab, count: monthSessions.length };
 }
 
-export async function syncPayToGAS(webAppUrl, entry, settings) {
+export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, settings) {
   if (!webAppUrl || !webAppUrl.trim()) {
     throw new Error('尚未設定 Apps Script 網址');
   }
 
   const targetTab = getMonthlyTabName(
-    entry.date,
+    `${monthPrefix}-01`,
     'PAY',
     settings.tabNamingFormat !== 'MMM'
   );
+  const monthEntries = allPayEntries
+    .filter((e) => (e.date || '').startsWith(monthPrefix))
+    .sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
 
   const payload = {
-    action: 'syncPay',
+    action: 'syncPayMonth',
     spreadsheetId: settings.spreadsheetId,
     targetTab,
     templateTab: 'PAY TEMPLATE',
-    entry,
+    entries: monthEntries,
   };
 
   const res = await fetch(webAppUrl.trim(), {
@@ -134,5 +143,5 @@ export async function syncPayToGAS(webAppUrl, entry, settings) {
   }
   const data = await res.json().catch(() => ({ ok: true }));
   if (data.error) throw new Error(data.error);
-  return { ...data, targetTab };
+  return { ...data, targetTab, count: monthEntries.length };
 }

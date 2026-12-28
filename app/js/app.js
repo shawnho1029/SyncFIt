@@ -20,9 +20,10 @@ import { attachDragReorder, reorderArray } from './drag.js';
 import { ICONS } from './icons.js';
 import {
   getMonthlyTabName,
-  sessionToTSV,
-  syncSessionToGAS,
-  syncPayToGAS,
+  getMonthSessionsSorted,
+  monthSessionsToTSV,
+  syncFitMonthToGAS,
+  syncPayMonthToGAS,
 } from './sync.js';
 
 // ==================== HELPERS ====================
@@ -387,7 +388,14 @@ function renderTopBar() {
     topBarActions.innerHTML = `<button class="btn btn-sm btn-primary" id="btnAddExTop">${ICONS.plus(14)} 動作</button>`;
     document.getElementById('btnAddExTop').addEventListener('click', () => openExerciseFormSheet(null));
   } else if (ui.activeTab === 'calendar') {
-    topBarActions.innerHTML = `<button class="btn btn-sm btn-secondary" id="btnCalToday">今天</button>`;
+    const calMonthPrefix = `${ui.calYear}-${String(ui.calMonth + 1).padStart(2, '0')}`;
+    topBarActions.innerHTML = `
+      <button class="btn btn-sm btn-secondary" id="btnCalSyncMonth">${ICONS.cloud(14)} 同步本月</button>
+      <button class="btn btn-sm btn-secondary" id="btnCalToday">今天</button>
+    `;
+    document.getElementById('btnCalSyncMonth').addEventListener('click', () => {
+      handleSyncFitMonthFlow(calMonthPrefix);
+    });
     document.getElementById('btnCalToday').addEventListener('click', () => {
       const t = todayISO();
       const [y, m] = t.split('-').map(Number);
@@ -395,7 +403,7 @@ function renderTopBar() {
       ui.calMonth = m - 1;
       ui.calSelectedDate = t;
       ui.calMode = 'month';
-      renderMain();
+      renderAll();
     });
   } else {
     topBarActions.innerHTML = '';
@@ -665,7 +673,7 @@ function renderTrainView() {
       <input type="text" id="trainNoteInput" placeholder="備註（選填）" value="${escapeHtml(draft.note || '')}" />
       <div class="save-bar">
         <button class="btn btn-primary" id="btnSaveSession">${ICONS.save(15)} 儲存</button>
-        <button class="btn btn-secondary" id="btnSyncSession">${ICONS.cloud(15)} 同步</button>
+        <button class="btn btn-secondary" id="btnSyncSession">${ICONS.cloud(15)} 同步本月</button>
       </div>
     </div>
   `;
@@ -897,7 +905,7 @@ function bindTrainEvents() {
 
   document.getElementById('btnSyncSession').addEventListener('click', () => {
     const saved = persistActiveDraftToSessions();
-    handleSyncSessionFlow(saved);
+    handleSyncFitMonthFlow(saved.date.slice(0, 7));
   });
 }
 
@@ -950,21 +958,32 @@ function persistActiveDraftToSessions() {
   return sessionObj;
 }
 
-async function handleSyncSessionFlow(sessionObj) {
+async function handleSyncFitMonthFlow(monthPrefix) {
   const targetTab = getMonthlyTabName(
-    sessionObj.date,
+    `${monthPrefix}-01`,
     'FIT',
     state.settings.tabNamingFormat !== 'MMM'
   );
   const includeAux = state.settings.syncIncludeAux !== false;
+  const monthSessions = getMonthSessionsSorted(state.sessions, monthPrefix);
+
+  if (monthSessions.length === 0) {
+    showToast(`${monthPrefix} 尚無可同步紀錄`);
+    return;
+  }
 
   if (state.settings.gasWebAppUrl && state.settings.gasWebAppUrl.trim()) {
-    showToast(`同步至 ${targetTab}...`);
+    showToast(`正在同步整月 (${monthSessions.length} 場) 至 ${targetTab}...`);
     try {
-      await syncSessionToGAS(state.settings.gasWebAppUrl, sessionObj, state.settings);
-      sessionObj.synced = true;
+      await syncFitMonthToGAS(
+        state.settings.gasWebAppUrl,
+        monthPrefix,
+        state.sessions,
+        state.settings
+      );
+      monthSessions.forEach((s) => (s.synced = true));
       saveState();
-      showToast(`已同步至 ${targetTab}`);
+      showToast(`已同步 ${monthSessions.length} 場至 ${targetTab}`);
       renderMain();
       return;
     } catch (err) {
@@ -972,25 +991,25 @@ async function handleSyncSessionFlow(sessionObj) {
     }
   }
 
-  const tsv = sessionToTSV(sessionObj, includeAux);
+  const tsv = monthSessionsToTSV(monthSessions, includeAux);
   openSheet(
-    `同步 (${targetTab})`,
+    `同步整月 (${targetTab} · ${monthSessions.length} 場)`,
     `
       <div class="field-group">
         <label class="field-label">Apps Script 網址</label>
         <input type="url" id="quickGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(state.settings.gasWebAppUrl || '')}" />
       </div>
       <div style="display:flex;gap:8px;margin-bottom:12px;">
-        <button class="btn btn-primary" style="flex:1;" id="btnSaveAndSyncGas">${ICONS.cloud(15)} 儲存並同步</button>
-        <button class="btn btn-secondary" id="btnCopyTsvNow">${ICONS.copy(14)} 複製 TSV</button>
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveAndSyncGas">${ICONS.cloud(15)} 儲存並同步本月</button>
+        <button class="btn btn-secondary" id="btnCopyTsvNow">${ICONS.copy(14)} 複製整月</button>
       </div>
-      <textarea rows="5" readonly style="font-family:monospace;font-size:12px;">${escapeHtml(tsv)}</textarea>
+      <textarea rows="6" readonly style="font-family:monospace;font-size:12px;">${escapeHtml(tsv)}</textarea>
     `,
     (body) => {
       body.querySelector('#btnCopyTsvNow').addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(tsv);
-          showToast('已複製 TSV');
+          showToast('已複製整月 TSV');
         } catch {
           showToast('請手動複製');
         }
@@ -1004,12 +1023,12 @@ async function handleSyncSessionFlow(sessionObj) {
           return;
         }
         try {
-          await syncSessionToGAS(url, sessionObj, state.settings);
-          sessionObj.synced = true;
+          await syncFitMonthToGAS(url, monthPrefix, state.sessions, state.settings);
+          monthSessions.forEach((s) => (s.synced = true));
           saveState();
           closeSheet();
           renderMain();
-          showToast(`已同步至 ${targetTab}`);
+          showToast(`已同步 ${monthSessions.length} 場至 ${targetTab}`);
         } catch (err) {
           showToast(`同步錯誤：${err.message}`);
         }
@@ -1316,14 +1335,14 @@ function bindMonthCalendarEvents() {
       ui.calMonth = 11;
       ui.calYear -= 1;
     } else ui.calMonth -= 1;
-    renderMain();
+    renderAll();
   });
   document.getElementById('btnNextMonth').addEventListener('click', () => {
     if (ui.calMonth === 11) {
       ui.calMonth = 0;
       ui.calYear += 1;
     } else ui.calMonth += 1;
-    renderMain();
+    renderAll();
   });
 
   mainView.querySelectorAll('.cal-cell[data-date]').forEach((cell) => {
@@ -1374,7 +1393,7 @@ function bindMonthCalendarEvents() {
   mainView.querySelectorAll('[data-cal-sync]').forEach((b) => {
     b.addEventListener('click', () => {
       const s = state.sessions.find((x) => x.id === b.dataset.calSync);
-      if (s) handleSyncSessionFlow(s);
+      if (s) handleSyncFitMonthFlow(s.date.slice(0, 7));
     });
   });
 
@@ -2707,7 +2726,7 @@ function renderPayModule() {
 
       <div style="display:flex;gap:8px;margin-top:8px;">
         <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${ICONS.save(14)} ${draft.editingId ? '更新紀錄' : '儲存'}</button>
-        <button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步</button>
+        <button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步本月</button>
       </div>
     </div>
 
@@ -2854,9 +2873,16 @@ function bindPayEvents() {
   document.getElementById('btnSyncPay').addEventListener('click', async () => {
     const rec = savePayDraft();
     renderMain();
+    const monthPrefix = rec.date.slice(0, 7);
     try {
-      const res = await syncPayToGAS(state.settings.gasWebAppUrl, rec, state.settings);
-      showToast(`已同步至 ${res.targetTab}`);
+      showToast('正在同步本月記帳...');
+      const res = await syncPayMonthToGAS(
+        state.settings.gasWebAppUrl,
+        monthPrefix,
+        state.payEntries,
+        state.settings
+      );
+      showToast(`已同步 ${res.count} 筆至 ${res.targetTab}`);
     } catch (err) {
       showToast(err.message);
     }
@@ -2918,11 +2944,12 @@ function renderDrawer() {
         <span>同步包含輔項</span>
         <input type="checkbox" id="drSyncAux" ${s.syncIncludeAux !== false ? 'checked' : ''} style="width:18px;height:18px;" />
       </label>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;margin-bottom:6px;">
         <button class="btn btn-sm btn-primary" style="flex:1;" id="drSaveSync">${ICONS.save(13)} 儲存設定</button>
         <button class="btn btn-sm btn-secondary" id="drExportJson" title="下載本機資料備份">${ICONS.download(13)} 備份</button>
         <button class="btn btn-sm btn-secondary" id="drImportJson" title="從備份檔還原">${ICONS.upload(13)} 還原</button>
       </div>
+      <button class="btn btn-sm btn-secondary btn-block" id="drSyncMonthNow">${ICONS.cloud(14)} 立即同步本月訓練 (${escapeHtml(sampleTab)})</button>
       <input type="file" id="drImportFile" accept="application/json" class="hidden" />
     </div>
 
@@ -2981,6 +3008,15 @@ function renderDrawer() {
     renderDrawer();
     renderTopBar();
     showToast('設定已儲存');
+  });
+
+  document.getElementById('drSyncMonthNow').addEventListener('click', () => {
+    state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
+    state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
+    state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
+    saveState();
+    closeDrawer();
+    handleSyncFitMonthFlow(state.activeDraft.date.slice(0, 7));
   });
 
   document.getElementById('drSyncAux').addEventListener('change', (e) => {
