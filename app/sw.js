@@ -1,8 +1,12 @@
-const CACHE_NAME = 'syncfit-pwa-v4';
+const CACHE_NAME = 'syncfit-pwa-v5';
 const ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png',
+  './icons/favicon-64.png',
   './css/styles.css',
   './js/icons.js',
   './js/data.js',

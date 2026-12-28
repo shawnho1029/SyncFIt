@@ -1,5 +1,6 @@
 .DS_Store
 Thumbs.db
+*:Zone.Identifier
 *.log
 node_modules/
 .env

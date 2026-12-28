@@ -2,7 +2,7 @@
  * Seed Data — Decoupled Templates (No rule bindings), Clean Library, Real DEC FIT & DEC PAY logs
  */
 
-export const STORAGE_KEY = 'fitapp_state_v3';
+export const STORAGE_KEY = 'fitapp_state_v4';
 
 export const CATEGORY_META = {
   main: { id: 'main', label: '主項', short: '主', color: '#738BFF', bg: 'rgba(115, 139, 255, 0.16)' },

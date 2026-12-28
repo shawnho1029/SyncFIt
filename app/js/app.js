@@ -988,8 +988,9 @@ async function handleSyncSessionFlow(sessionObj) {
   );
 }
 
-function openCategoryExercisePicker(onSelect, initialCat = 'main') {
+function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {}) {
   let activeCat = initialCat;
+  const { allowClear = false, onClear = null, title = '選擇動作' } = options;
 
   function renderPickerBody(body) {
     const cats = ['main', 'variant', 'aux'];
@@ -1002,6 +1003,7 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main') {
               `<button class="filter-pill ${activeCat === c ? 'active' : ''}" data-cat="${c}">${CATEGORY_META[c].label}</button>`
           )
           .join('')}
+        ${allowClear ? `<button class="filter-pill" data-clear-pick="1" style="margin-left:auto;color:var(--red);border-color:rgba(248,113,113,0.35);">清除</button>` : ''}
       </div>
       <div>
         ${filtered
@@ -1018,12 +1020,19 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main') {
       </div>
     `;
 
-    body.querySelectorAll('.filter-pill').forEach((p) => {
+    body.querySelectorAll('.filter-pill[data-cat]').forEach((p) => {
       p.addEventListener('click', () => {
         activeCat = p.dataset.cat;
         renderPickerBody(body);
       });
     });
+    const clearBtn = body.querySelector('[data-clear-pick]');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        if (onClear) onClear();
+        closeSheet();
+      });
+    }
     body.querySelectorAll('.pick-row').forEach((row) => {
       row.addEventListener('click', () => {
         const picked = state.exercises.find((e) => e.id === row.dataset.exId);
@@ -1032,7 +1041,7 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main') {
     });
   }
 
-  openSheet('選擇動作', '', renderPickerBody);
+  openSheet(title, '', renderPickerBody);
 }
 
 function openEditWorkoutExSheet(exIdx) {
@@ -1726,28 +1735,90 @@ function bindTemplateEditorEvents() {
   });
 }
 
-function renderExerciseOptions(selectedId, preferredCat = null) {
-  const list = preferredCat
-    ? [
-        ...state.exercises.filter((e) => e.category === preferredCat),
-        ...state.exercises.filter((e) => e.category !== preferredCat),
-      ]
-    : state.exercises;
-
-  return (
-    `<option value="">無</option>` +
-    list
-      .map(
-        (e) =>
-          `<option value="${e.id}" ${selectedId === e.id ? 'selected' : ''}>${escapeHtml(e.name)}</option>`
-      )
-      .join('')
-  );
+function renderAuxRowsHtml(auxList, stageIdx, dayKey, byId) {
+  if (!auxList || auxList.length === 0) {
+    return `<div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">無輔項</div>`;
+  }
+  return auxList
+    .map((a, aIdx) => {
+      const lib = byId[a.exerciseId];
+      const name = lib ? lib.name : '選擇動作';
+      const catBadge = lib ? `<span class="badge badge-${lib.category}" style="padding:1px 6px;font-size:10px;">${CATEGORY_META[lib.category]?.short || ''}</span>` : '';
+      return `
+        <div class="rule-aux-row">
+          <button class="picker-trigger-btn ${lib ? '' : 'empty'}" data-aux-pick="1" data-sidx="${stageIdx}" data-day="${escapeHtml(dayKey)}" data-aidx="${aIdx}">
+            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${catBadge}${escapeHtml(name)}</span>
+            ${ICONS.chevronRight(14)}
+          </button>
+          <div class="rule-aux-sets-wrap tabular">
+            <input type="number" min="1" max="10" data-aux-sets="1" data-sidx="${stageIdx}" data-day="${escapeHtml(dayKey)}" data-aidx="${aIdx}" value="${a.sets}" />
+            <span>組</span>
+          </div>
+          <button class="mini-icon-btn" data-aux-del="1" data-sidx="${stageIdx}" data-day="${escapeHtml(dayKey)}" data-aidx="${aIdx}" aria-label="移除輔項">${ICONS.close(13)}</button>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 function buildPenggeRulesEditorHtml() {
   const liftCfg = state.penggeRules[ui.ruleLift];
   const list = liftCfg[ui.rulePhase] || [];
+  const byId = getExercisesById();
+  const mainEx = byId[liftCfg.mainExerciseId];
+  const varEx = byId[liftCfg.variantExerciseId];
+
+  const stagesHtml = list
+    .map((r, sIdx) => {
+      let auxBodyHtml = '';
+      if (r.splitByDay) {
+        const dayKeys = Object.keys(r.dayAux || {});
+        auxBodyHtml =
+          dayKeys
+            .map(
+              (dk) => `
+              <div class="rule-day-block">
+                <div class="rule-day-head">
+                  <span class="badge badge-main">${escapeHtml(dk)}</span>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <button class="btn btn-sm btn-secondary" style="padding:3px 8px;font-size:11.5px;" data-aux-add="1" data-sidx="${sIdx}" data-day="${escapeHtml(dk)}">${ICONS.plus(12)} 輔項</button>
+                    ${dayKeys.length > 1 ? `<button class="mini-icon-btn" style="width:24px;height:24px;" data-day-del="1" data-sidx="${sIdx}" data-day="${escapeHtml(dk)}" aria-label="移除此天">${ICONS.close(12)}</button>` : ''}
+                  </div>
+                </div>
+                ${renderAuxRowsHtml(r.dayAux[dk] || [], sIdx, dk, byId)}
+              </div>
+            `
+            )
+            .join('') +
+          `<button class="btn btn-sm btn-ghost" style="padding:4px 6px;" data-day-add="1" data-sidx="${sIdx}">${ICONS.plus(12)} 新增訓練日</button>`;
+      } else {
+        auxBodyHtml = `
+          ${renderAuxRowsHtml(r.aux || [], sIdx, '', byId)}
+          <button class="btn btn-sm btn-ghost" style="padding:4px 6px;" data-aux-add="1" data-sidx="${sIdx}" data-day="">${ICONS.plus(12)} 新增輔項</button>
+        `;
+      }
+
+      return `
+        <div class="rule-row-card" data-rule-idx="${sIdx}">
+          <div class="rule-card-top">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-cycle">${escapeHtml(r.code)}</span>
+              <div class="rule-main-inline tabular">
+                <span>主</span>
+                <input type="number" min="1" max="12" data-rfield="mainSets" data-sidx="${sIdx}" value="${r.mainSets}" />
+                <span>×</span>
+                <input type="number" min="1" max="20" data-rfield="mainReps" data-sidx="${sIdx}" value="${r.mainReps}" />
+              </div>
+            </div>
+            <button class="rule-split-btn ${r.splitByDay ? 'active' : ''}" data-toggle-split="${sIdx}">
+              ${r.splitByDay ? '按天分' : '不分天'}
+            </button>
+          </div>
+          <div>${auxBodyHtml}</div>
+        </div>
+      `;
+    })
+    .join('');
 
   return `
     <div class="card card-compact">
@@ -1763,57 +1834,26 @@ function buildPenggeRulesEditorHtml() {
       </div>
     </div>
 
-    <!-- Decoupled Plan Target & Auxiliaries Picker (lives purely inside Dynamic Rules!) -->
     <div class="card card-compact cycle-card">
-      <div class="field-row">
+      <div class="field-row" style="margin-bottom:0;">
         <div>
           <label class="field-label">對應主項</label>
-          <select id="ruleMainEx">${renderExerciseOptions(liftCfg.mainExerciseId, 'main')}</select>
+          <button class="picker-trigger-btn ${mainEx ? '' : 'empty'}" id="btnPickRuleMain">
+            <span>${escapeHtml(mainEx ? mainEx.name : '未指定')}</span>
+            ${ICONS.chevronRight(14)}
+          </button>
         </div>
         <div>
           <label class="field-label">對應變式</label>
-          <select id="ruleVarEx">${renderExerciseOptions(liftCfg.variantExerciseId, 'variant')}</select>
-        </div>
-      </div>
-      <div class="field-row" style="margin-bottom:0;">
-        <div>
-          <label class="field-label">輔項 1（先減）</label>
-          <select id="ruleAux1Ex">${renderExerciseOptions(liftCfg.aux1ExerciseId, 'aux')}</select>
-        </div>
-        <div>
-          <label class="field-label">輔項 2（後留）</label>
-          <select id="ruleAux2Ex">${renderExerciseOptions(liftCfg.aux2ExerciseId, 'aux')}</select>
+          <button class="picker-trigger-btn ${varEx ? '' : 'empty'}" id="btnPickRuleVar">
+            <span>${escapeHtml(varEx ? varEx.name : '未指定')}</span>
+            ${ICONS.chevronRight(14)}
+          </button>
         </div>
       </div>
     </div>
 
-    ${list
-      .map(
-        (r, idx) => `
-      <div class="rule-row-card" data-rule-idx="${idx}">
-        <span class="badge badge-cycle">${escapeHtml(r.code)}</span>
-        <div class="rule-grid-inputs tabular">
-          <div class="rule-mini-field">
-            <label>主組</label>
-            <input type="number" min="1" max="12" data-rfield="mainSets" value="${r.mainSets}" />
-          </div>
-          <div class="rule-mini-field">
-            <label>主次</label>
-            <input type="number" min="1" max="20" data-rfield="mainReps" value="${r.mainReps}" />
-          </div>
-          <div class="rule-mini-field">
-            <label>輔1</label>
-            <input type="number" min="0" max="8" data-rfield="aux1Sets" value="${r.aux1Sets}" />
-          </div>
-          <div class="rule-mini-field">
-            <label>輔2</label>
-            <input type="number" min="0" max="8" data-rfield="aux2Sets" value="${r.aux2Sets}" />
-          </div>
-        </div>
-      </div>
-    `
-      )
-      .join('')}
+    <div id="rulesListWrap">${stagesHtml}</div>
 
     <button class="btn btn-secondary btn-sm btn-block" id="btnResetRules">${ICONS.reset(14)} 重置預設</button>
   `;
@@ -1821,6 +1861,7 @@ function buildPenggeRulesEditorHtml() {
 
 function bindPenggeRulesEvents() {
   const liftCfg = state.penggeRules[ui.ruleLift];
+  const stageList = liftCfg[ui.rulePhase];
 
   document.getElementById('ruleLiftSel').addEventListener('change', (e) => {
     ui.ruleLift = e.target.value;
@@ -1831,35 +1872,186 @@ function bindPenggeRulesEvents() {
     renderMain();
   });
 
-  document.getElementById('ruleMainEx').addEventListener('change', (e) => {
-    liftCfg.mainExerciseId = e.target.value;
-    saveState();
-  });
-  document.getElementById('ruleVarEx').addEventListener('change', (e) => {
-    liftCfg.variantExerciseId = e.target.value;
-    saveState();
-  });
-  document.getElementById('ruleAux1Ex').addEventListener('change', (e) => {
-    liftCfg.aux1ExerciseId = e.target.value;
-    saveState();
-  });
-  document.getElementById('ruleAux2Ex').addEventListener('change', (e) => {
-    liftCfg.aux2ExerciseId = e.target.value;
-    saveState();
+  document.getElementById('btnPickRuleMain').addEventListener('click', () => {
+    openCategoryExercisePicker(
+      (ex) => {
+        liftCfg.mainExerciseId = ex.id;
+        saveState();
+        closeSheet();
+        renderMain();
+      },
+      'main',
+      {
+        title: '選擇對應主項',
+        allowClear: true,
+        onClear: () => {
+          liftCfg.mainExerciseId = '';
+          saveState();
+          renderMain();
+        },
+      }
+    );
   });
 
-  mainView.querySelectorAll('.rule-row-card input').forEach((inp) => {
-    inp.addEventListener('change', (e) => {
-      const card = e.target.closest('.rule-row-card');
-      const idx = Number(card.dataset.ruleIdx);
-      const field = e.target.dataset.rfield;
-      state.penggeRules[ui.ruleLift][ui.rulePhase][idx][field] = Math.max(
-        0,
-        Number(e.target.value) || 0
-      );
+  document.getElementById('btnPickRuleVar').addEventListener('click', () => {
+    openCategoryExercisePicker(
+      (ex) => {
+        liftCfg.variantExerciseId = ex.id;
+        saveState();
+        closeSheet();
+        renderMain();
+      },
+      'variant',
+      {
+        title: '選擇對應變式',
+        allowClear: true,
+        onClear: () => {
+          liftCfg.variantExerciseId = '';
+          saveState();
+          renderMain();
+        },
+      }
+    );
+  });
+
+  const rulesWrap = document.getElementById('rulesListWrap');
+
+  rulesWrap.addEventListener('change', (e) => {
+    const rInp = e.target.closest('input[data-rfield]');
+    if (rInp) {
+      const sIdx = Number(rInp.dataset.sidx);
+      stageList[sIdx][rInp.dataset.rfield] = Math.max(1, Number(rInp.value) || 1);
       saveState();
-      showToast('已更新');
-    });
+      return;
+    }
+    const auxSetInp = e.target.closest('input[data-aux-sets]');
+    if (auxSetInp) {
+      const sIdx = Number(auxSetInp.dataset.sidx);
+      const dayKey = auxSetInp.dataset.day;
+      const aIdx = Number(auxSetInp.dataset.aidx);
+      const arr = dayKey ? stageList[sIdx].dayAux[dayKey] : stageList[sIdx].aux;
+      if (arr && arr[aIdx]) {
+        arr[aIdx].sets = Math.max(1, Number(auxSetInp.value) || 1);
+        saveState();
+      }
+    }
+  });
+
+  rulesWrap.addEventListener('click', (e) => {
+    const splitBtn = e.target.closest('[data-toggle-split]');
+    if (splitBtn) {
+      const sIdx = Number(splitBtn.dataset.toggleSplit);
+      const st = stageList[sIdx];
+      st.splitByDay = !st.splitByDay;
+      if (st.splitByDay && (!st.dayAux || Object.keys(st.dayAux).length === 0)) {
+        const pushDays = state.templates.filter((t) => t.id.includes('PUSH')).map((t) => t.id);
+        const seedDays = pushDays.length > 0 ? pushDays : state.templates.slice(0, 2).map((t) => t.id);
+        st.dayAux = {};
+        seedDays.forEach((d) => {
+          st.dayAux[d] = clone(st.aux || []);
+        });
+      }
+      saveState();
+      renderMain();
+      return;
+    }
+
+    const pickBtn = e.target.closest('[data-aux-pick]');
+    if (pickBtn) {
+      const sIdx = Number(pickBtn.dataset.sidx);
+      const dayKey = pickBtn.dataset.day;
+      const aIdx = Number(pickBtn.dataset.aidx);
+      const arr = dayKey ? stageList[sIdx].dayAux[dayKey] : stageList[sIdx].aux;
+      const curEx = getExercisesById()[arr[aIdx]?.exerciseId];
+      openCategoryExercisePicker(
+        (ex) => {
+          arr[aIdx].exerciseId = ex.id;
+          saveState();
+          closeSheet();
+          renderMain();
+        },
+        curEx ? curEx.category : 'aux',
+        { title: '選擇輔項動作' }
+      );
+      return;
+    }
+
+    const addBtn = e.target.closest('[data-aux-add]');
+    if (addBtn) {
+      const sIdx = Number(addBtn.dataset.sidx);
+      const dayKey = addBtn.dataset.day;
+      openCategoryExercisePicker(
+        (ex) => {
+          if (dayKey) {
+            if (!stageList[sIdx].dayAux[dayKey]) stageList[sIdx].dayAux[dayKey] = [];
+            stageList[sIdx].dayAux[dayKey].push({ exerciseId: ex.id, sets: 2 });
+          } else {
+            if (!stageList[sIdx].aux) stageList[sIdx].aux = [];
+            stageList[sIdx].aux.push({ exerciseId: ex.id, sets: 2 });
+          }
+          saveState();
+          closeSheet();
+          renderMain();
+        },
+        'aux',
+        { title: dayKey ? `新增 ${dayKey} 輔項` : '新增輔項' }
+      );
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-aux-del]');
+    if (delBtn) {
+      const sIdx = Number(delBtn.dataset.sidx);
+      const dayKey = delBtn.dataset.day;
+      const aIdx = Number(delBtn.dataset.aidx);
+      const arr = dayKey ? stageList[sIdx].dayAux[dayKey] : stageList[sIdx].aux;
+      if (arr) {
+        arr.splice(aIdx, 1);
+        saveState();
+        renderMain();
+      }
+      return;
+    }
+
+    const delDayBtn = e.target.closest('[data-day-del]');
+    if (delDayBtn) {
+      const sIdx = Number(delDayBtn.dataset.sidx);
+      const dayKey = delDayBtn.dataset.day;
+      delete stageList[sIdx].dayAux[dayKey];
+      saveState();
+      renderMain();
+      return;
+    }
+
+    const addDayBtn = e.target.closest('[data-day-add]');
+    if (addDayBtn) {
+      const sIdx = Number(addDayBtn.dataset.sidx);
+      const st = stageList[sIdx];
+      const existing = new Set(Object.keys(st.dayAux || {}));
+      const candidates = state.templates.filter((t) => !existing.has(t.id));
+      if (candidates.length === 0) {
+        showToast('所有訓練日皆已加入');
+        return;
+      }
+      openSheet(
+        '新增訓練日設定',
+        candidates
+          .map(
+            (t) => `<div class="pick-row" data-pick-tpl="${escapeHtml(t.id)}"><strong>${escapeHtml(t.name)}</strong><span class="badge badge-main">加入</span></div>`
+          )
+          .join(''),
+        (body) => {
+          body.querySelectorAll('[data-pick-tpl]').forEach((row) => {
+            row.addEventListener('click', () => {
+              st.dayAux[row.dataset.pickTpl] = clone(st.aux || []);
+              saveState();
+              closeSheet();
+              renderMain();
+            });
+          });
+        }
+      );
+    }
   });
 
   document.getElementById('btnResetRules').addEventListener('click', () => {
@@ -2677,8 +2869,9 @@ function renderDrawer() {
     </button>
 
     <div class="card card-compact" style="margin-top:12px;">
-      <div class="inline-icon-label" style="font-weight:700;font-size:13.5px;margin-bottom:8px;">
-        ${ICONS.cloud(15)} 試算表同步 (${escapeHtml(sampleTab)})
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span class="inline-icon-label" style="font-weight:700;font-size:13.5px;">${ICONS.cloud(15)} 試算表同步</span>
+        <span class="badge badge-main">${escapeHtml(sampleTab)}</span>
       </div>
       <div class="field-group">
         <label class="field-label">分頁格式</label>

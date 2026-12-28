@@ -1,7 +1,7 @@
 {
-  "name": "SyncFit — 力量訓練與計時系統",
+  "name": "SyncFit",
   "short_name": "SyncFit",
-  "description": "整合鵬哥遞增組數計畫、動作庫 1RM 熱身換算、訓練月曆、組間計時器與 Google 試算表同步的個人健身 PWA",
+  "description": "個人力量訓練、組間計時與 Google 試算表同步系統",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "portrait",
@@ -9,9 +9,15 @@
   "theme_color": "#000000",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23000000'/%3E%3Crect x='14' y='14' width='164' height='164' rx='36' fill='%23161619' stroke='%23738BFF' stroke-width='6'/%3E%3Cpath d='M48 96h96M64 70v52M128 70v52M52 78v36M140 78v36' stroke='%23738BFF' stroke-width='12' stroke-linecap='round'/%3E%3C/svg%3E",
+      "src": "./icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]
