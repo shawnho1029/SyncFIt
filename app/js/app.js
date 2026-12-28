@@ -1,0 +1,2775 @@
+import {
+  STORAGE_KEY,
+  CATEGORY_META,
+  DAY_COLORS,
+  INITIAL_EXERCISES,
+  INITIAL_TEMPLATES,
+  INITIAL_TIMER_PRESETS,
+  INITIAL_SESSIONS,
+  INITIAL_PAY_ENTRIES,
+  INITIAL_SETTINGS,
+} from './data.js';
+import { calculateMetrics, formatPct, formatKg } from './formulas.js';
+import {
+  DEFAULT_PENGGE_RULES,
+  buildWorkoutFromTemplate,
+  getCycleTags,
+} from './pengge.js';
+import { TimerEngine, formatHMS, formatShortMS } from './timer.js';
+import { attachDragReorder, reorderArray } from './drag.js';
+import {
+  getMonthlyTabName,
+  sessionToTSV,
+  syncSessionToGAS,
+  syncPayToGAS,
+} from './sync.js';
+
+// ==================== HELPERS ====================
+function clone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function todayISO() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+const BIND_RULE_LABELS = {
+  none: '無',
+  bp_main: 'BP 主項',
+  bp_variant: 'BP 變式',
+  bp_aux1: 'BP 輔1',
+  bp_aux2: 'BP 輔2',
+  sq_main: 'SQ 主項',
+  sq_variant: 'SQ 變式',
+  sq_aux1: 'SQ 輔1',
+  sq_aux2: 'SQ 輔2',
+};
+
+// ==================== STATE ====================
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        exercises: parsed.exercises || clone(INITIAL_EXERCISES),
+        templates: parsed.templates || clone(INITIAL_TEMPLATES),
+        penggeRules: parsed.penggeRules || clone(DEFAULT_PENGGE_RULES),
+        timerPresets: parsed.timerPresets || clone(INITIAL_TIMER_PRESETS),
+        sessions: parsed.sessions || clone(INITIAL_SESSIONS),
+        payEntries: parsed.payEntries || clone(INITIAL_PAY_ENTRIES),
+        settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
+        activeDraft: parsed.activeDraft || null,
+      };
+    }
+  } catch (e) {
+    console.warn('Failed to parse state, resetting:', e);
+  }
+  return {
+    exercises: clone(INITIAL_EXERCISES),
+    templates: clone(INITIAL_TEMPLATES),
+    penggeRules: clone(DEFAULT_PENGGE_RULES),
+    timerPresets: clone(INITIAL_TIMER_PRESETS),
+    sessions: clone(INITIAL_SESSIONS),
+    payEntries: clone(INITIAL_PAY_ENTRIES),
+    settings: clone(INITIAL_SETTINGS),
+    activeDraft: null,
+  };
+}
+
+let state = loadState();
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn('Storage save error:', e);
+  }
+}
+
+function getExercisesById() {
+  const map = {};
+  for (const ex of state.exercises) map[ex.id] = ex;
+  return map;
+}
+
+function createDraftForDay(dayType, date = todayISO(), week = state.settings.currentWeek, cycleSelection = null) {
+  const tpl = state.templates.find((t) => t.id === dayType) || state.templates[0];
+  const sel = cycleSelection || {
+    bpPhase: 'none',
+    bpStageId: 'BP1',
+    sqPhase: 'none',
+    sqStageId: 'SQ1',
+  };
+  const exercises = buildWorkoutFromTemplate(tpl, getExercisesById(), state.penggeRules, sel);
+  return {
+    editingSessionId: null,
+    date,
+    week,
+    dayType: tpl.id,
+    cycleSelection: sel,
+    note: '',
+    exercises,
+  };
+}
+
+if (!state.activeDraft) {
+  state.activeDraft = createDraftForDay('PUSH A', todayISO(), state.settings.currentWeek);
+  saveState();
+}
+
+function createEmptyPayDraft(date = todayISO()) {
+  return {
+    editingId: null,
+    date,
+    breakfast: '',
+    lunch: '',
+    dinner: '',
+    items: [],
+  };
+}
+
+// UI transient state
+const ui = {
+  activeModule: 'fit', // 'fit' | 'pay'
+  activeTab: 'train', // 'train' | 'calendar' | 'plan' | 'library' | 'timer'
+  expandedWarmupIds: new Set(),
+  expandedLibIds: new Set(),
+  lastCheckedExId: null,
+  // Calendar state
+  calMode: 'month',
+  calYear: 2026,
+  calMonth: 11, // Dec 2026
+  calSelectedDate: '2026-12-28',
+  // Plan editor state
+  planSubTab: 'templates', // 'templates' | 'rules'
+  planSelectedDayId: state.templates[0]?.id || 'PUSH A',
+  planSimBpPhase: 'none',
+  planSimBpStage: 'BP1',
+  planSimSqPhase: 'none',
+  planSimSqStage: 'SQ1',
+  ruleLift: 'BP',
+  rulePhase: 'volume',
+  // Library state
+  libFilter: 'all',
+  // Timer UI state
+  timerSubTab: 'picker', // 'picker' | 'running'
+  pickerSec: 180,
+  selectedPresetId: 'tp_5',
+  // PAY editor draft
+  payDraft: createEmptyPayDraft(todayISO()),
+};
+
+// ==================== DOM REFS ====================
+const mainView = document.getElementById('mainView');
+const topBarTitle = document.getElementById('topBarTitle');
+const topBarActions = document.getElementById('topBarActions');
+const bottomNav = document.getElementById('bottomNav');
+const miniTimerBar = document.getElementById('miniTimerBar');
+const miniTimerTime = document.getElementById('miniTimerTime');
+const miniTimerCtx = document.getElementById('miniTimerCtx');
+const miniTimerControls = document.getElementById('miniTimerControls');
+const sideDrawer = document.getElementById('sideDrawer');
+const drawerBackdrop = document.getElementById('drawerBackdrop');
+const drawerBody = document.getElementById('drawerBody');
+const modalBackdrop = document.getElementById('modalBackdrop');
+const bottomSheet = document.getElementById('bottomSheet');
+const sheetTitle = document.getElementById('sheetTitle');
+const sheetBody = document.getElementById('sheetBody');
+const toastEl = document.getElementById('toast');
+
+let toastTimer = null;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2200);
+}
+
+// ==================== TIMER ENGINE ====================
+const timer = new TimerEngine(
+  (snap) => {
+    updateTimerDisplays(snap);
+  },
+  (snap) => {
+    showToast(`⏰ 時間到！點 ■ 停止響鈴`);
+    updateTimerDisplays(snap);
+    if (ui.activeModule === 'fit' && ui.activeTab === 'timer') {
+      ui.timerSubTab = 'running';
+      renderMain();
+    }
+  }
+);
+timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+
+function startRestTimer(seconds, label, contextText = '') {
+  timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+  timer.start(seconds, label, contextText);
+  ui.timerSubTab = 'running';
+  updateTimerDisplays(timer.getSnapshot());
+  showToast(`⏱ ${formatShortMS(seconds)} · ${contextText || label}`);
+}
+
+let lastMiniMode = '';
+function updateTimerDisplays(snap) {
+  const isRinging = snap.status === 'ringing';
+  const active = snap.status === 'running' || snap.status === 'paused' || isRinging;
+  const showMini = active && (ui.activeModule !== 'fit' || ui.activeTab !== 'timer');
+
+  miniTimerBar.classList.toggle('hidden', !showMini);
+  miniTimerBar.classList.toggle('ringing', isRinging);
+
+  if (showMini) {
+    miniTimerTime.textContent = isRinging ? '時間到！' : formatHMS(snap.remainingSec);
+    miniTimerCtx.textContent = isRinging
+      ? `${snap.contextText || snap.label}（點擊 ■ 停止）`
+      : (snap.status === 'paused' ? '已暫停 · ' : '') + (snap.contextText || snap.label);
+
+    const nextMode = isRinging ? 'ringing' : 'running';
+    if (lastMiniMode !== nextMode) {
+      lastMiniMode = nextMode;
+      if (isRinging) {
+        miniTimerControls.innerHTML = `
+          <button class="mini-stop-square" id="miniBtnStopRing" aria-label="停止響鈴">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+          </button>
+        `;
+        document.getElementById('miniBtnStopRing').addEventListener('click', () => {
+          timer.stop();
+          showToast('已停止響鈴');
+        });
+      } else {
+        miniTimerControls.innerHTML = `
+          <button class="mini-pill-btn" id="miniBtnPlus30">+30s</button>
+          <button class="mini-pill-btn mini-pill-danger" id="miniBtnStop">結束</button>
+        `;
+        document.getElementById('miniBtnPlus30').addEventListener('click', () => timer.adjust(30));
+        document.getElementById('miniBtnStop').addEventListener('click', () => {
+          timer.stop();
+          showToast('已結束計時');
+        });
+      }
+    }
+  } else {
+    lastMiniMode = '';
+  }
+
+  // Live DOM update inside running timer ring view
+  if (ui.activeModule === 'fit' && ui.activeTab === 'timer' && ui.timerSubTab === 'running') {
+    const timeEl = document.getElementById('ringTimeText');
+    const fgEl = document.getElementById('ringFgCircle');
+    const lblEl = document.getElementById('ringContextLabel');
+    if (timeEl) timeEl.textContent = formatHMS(snap.remainingSec);
+    if (lblEl) {
+      lblEl.textContent = isRinging
+        ? '時間到！點擊 ■ 停止'
+        : snap.status === 'paused'
+          ? `已暫停 · ${snap.contextText || snap.label}`
+          : snap.contextText || snap.label;
+    }
+    if (fgEl) {
+      const circ = 2 * Math.PI * 108;
+      fgEl.style.strokeDashoffset = String(circ * (1 - snap.progress));
+      fgEl.style.stroke = isRinging ? '#F87171' : '#738BFF';
+    }
+  }
+}
+
+document.getElementById('miniTimerClickOpen').addEventListener('click', () => {
+  ui.activeModule = 'fit';
+  ui.activeTab = 'timer';
+  ui.timerSubTab = 'running';
+  renderAll();
+});
+
+// ==================== DRAWER & BOTTOM SHEET ====================
+function openDrawer() {
+  renderDrawer();
+  drawerBackdrop.classList.remove('hidden');
+  sideDrawer.classList.add('open');
+  sideDrawer.setAttribute('aria-hidden', 'false');
+}
+function closeDrawer() {
+  drawerBackdrop.classList.add('hidden');
+  sideDrawer.classList.remove('open');
+  sideDrawer.setAttribute('aria-hidden', 'true');
+}
+document.getElementById('btnOpenDrawer').addEventListener('click', openDrawer);
+document.getElementById('btnCloseDrawer').addEventListener('click', closeDrawer);
+drawerBackdrop.addEventListener('click', closeDrawer);
+
+function openSheet(title, htmlContent, onBind) {
+  sheetTitle.textContent = title;
+  sheetBody.innerHTML = htmlContent;
+  modalBackdrop.classList.remove('hidden');
+  bottomSheet.classList.remove('hidden');
+  if (onBind) onBind(sheetBody);
+}
+function closeSheet() {
+  modalBackdrop.classList.add('hidden');
+  bottomSheet.classList.add('hidden');
+}
+document.getElementById('btnCloseSheet').addEventListener('click', closeSheet);
+modalBackdrop.addEventListener('click', closeSheet);
+
+function openConfirmSheet(title, message, confirmLabel, onConfirm) {
+  openSheet(
+    title,
+    `
+      <div style="font-size:14px;color:var(--text-dim);margin-bottom:16px;">${escapeHtml(message)}</div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-secondary" style="flex:1;" id="btnConfirmCancel">取消</button>
+        <button class="btn btn-danger" style="flex:1;" id="btnConfirmOk">${escapeHtml(confirmLabel)}</button>
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btnConfirmCancel').addEventListener('click', closeSheet);
+      body.querySelector('#btnConfirmOk').addEventListener('click', () => {
+        closeSheet();
+        onConfirm();
+      });
+    }
+  );
+}
+
+// ==================== BOTTOM NAV ====================
+bottomNav.querySelectorAll('.nav-item').forEach((btn) => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ui.activeModule = 'fit';
+    ui.activeTab = btn.dataset.tab;
+    mainView.scrollTop = 0;
+    renderAll();
+  });
+});
+
+// ==================== RENDER ORCHESTRATOR ====================
+function renderAll() {
+  bottomNav.classList.toggle('hidden', ui.activeModule !== 'fit');
+  bottomNav.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === ui.activeTab);
+  });
+
+  renderTopBar();
+  renderMain();
+  updateTimerDisplays(timer.getSnapshot());
+}
+
+function renderTopBar() {
+  if (ui.activeModule === 'pay') {
+    topBarTitle.textContent = 'PAY 記帳';
+    topBarActions.innerHTML = `<button class="btn btn-sm btn-secondary" id="btnBackToFit">回訓練</button>`;
+    document.getElementById('btnBackToFit').addEventListener('click', () => {
+      ui.activeModule = 'fit';
+      renderAll();
+    });
+    return;
+  }
+
+  const titles = {
+    train: '訓練',
+    calendar: '日曆',
+    plan: '課表',
+    library: '動作庫',
+    timer: '計時器',
+  };
+  topBarTitle.textContent = titles[ui.activeTab] || 'SyncFit';
+
+  if (ui.activeTab === 'train') {
+    const tabPreview = getMonthlyTabName(
+      state.activeDraft.date,
+      'FIT',
+      state.settings.tabNamingFormat !== 'MMM'
+    );
+    topBarActions.innerHTML = `<span class="badge badge-main">${escapeHtml(tabPreview)}</span>`;
+  } else if (ui.activeTab === 'library') {
+    topBarActions.innerHTML = `<button class="btn btn-sm btn-primary" id="btnAddExTop">＋ 動作</button>`;
+    document.getElementById('btnAddExTop').addEventListener('click', () => openExerciseFormSheet(null));
+  } else if (ui.activeTab === 'calendar') {
+    topBarActions.innerHTML = `<button class="btn btn-sm btn-secondary" id="btnCalToday">今天</button>`;
+    document.getElementById('btnCalToday').addEventListener('click', () => {
+      const t = todayISO();
+      const [y, m] = t.split('-').map(Number);
+      ui.calYear = y;
+      ui.calMonth = m - 1;
+      ui.calSelectedDate = t;
+      ui.calMode = 'month';
+      renderMain();
+    });
+  } else {
+    topBarActions.innerHTML = '';
+  }
+}
+
+function renderMain() {
+  if (ui.activeModule === 'pay') {
+    renderPayModule();
+    return;
+  }
+  switch (ui.activeTab) {
+    case 'train':
+      renderTrainView();
+      break;
+    case 'calendar':
+      renderCalendarView();
+      break;
+    case 'plan':
+      renderPlanView();
+      break;
+    case 'library':
+      renderLibraryView();
+      break;
+    case 'timer':
+      renderTimerView();
+      break;
+  }
+}
+
+// ==================== TAB 1: TRAIN VIEW ====================
+function renderTrainView() {
+  const draft = state.activeDraft;
+  const exLibById = getExercisesById();
+  const totalSets = draft.exercises.reduce((acc, ex) => acc + ex.sets.length, 0);
+  const doneSets = draft.exercises.reduce(
+    (acc, ex) => acc + ex.sets.filter((s) => s.done).length,
+    0
+  );
+
+  const bpStageOptions =
+    draft.cycleSelection.bpPhase === 'none'
+      ? '<option value="">—</option>'
+      : (state.penggeRules.BP[draft.cycleSelection.bpPhase] || [])
+          .map(
+            (r) =>
+              `<option value="${r.id}" ${draft.cycleSelection.bpStageId === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`
+          )
+          .join('');
+
+  const sqStageOptions =
+    draft.cycleSelection.sqPhase === 'none'
+      ? '<option value="">—</option>'
+      : (state.penggeRules.SQ[draft.cycleSelection.sqPhase] || [])
+          .map(
+            (r) =>
+              `<option value="${r.id}" ${draft.cycleSelection.sqStageId === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`
+          )
+          .join('');
+
+  const dayPillsHtml = state.templates
+    .map(
+      (t) =>
+        `<button class="day-pill ${draft.dayType === t.id ? 'active' : ''}" data-day="${escapeHtml(t.id)}">${escapeHtml(t.name)}</button>`
+    )
+    .join('');
+
+  const exercisesHtml = draft.exercises
+    .map((ex, exIdx) => {
+      const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
+      const allDone = ex.sets.length > 0 && ex.sets.every((s) => s.done);
+      const lib = exLibById[ex.exerciseId];
+      const baseWeight = Number(lib?.workingWeight) || Number(ex.sets[0]?.weight) || 0;
+      const baseSets = Number(lib?.defaultSets) || ex.sets.length;
+      const baseReps = Number(lib?.defaultReps) || Number(ex.sets[0]?.reps) || ex.targetReps || 5;
+      const metrics = calculateMetrics(baseWeight, baseSets, baseReps, state.settings.plateStep);
+      const showWarmup = ui.expandedWarmupIds.has(ex.id);
+      const isPulse = ui.lastCheckedExId === ex.id;
+
+      const warmupHtml = showWarmup
+        ? `<div class="warmup-strip tabular">
+            ${
+              metrics.e1rm
+                ? `
+              <div class="warmup-chip"><span>1RM</span><strong>${formatKg(metrics.e1rm)}</strong></div>
+              ${metrics.warmups
+                .map(
+                  (w) =>
+                    `<div class="warmup-chip"><span>${w.pct}</span><strong>${formatKg(w.weight)}</strong></div>`
+                )
+                .join('')}
+            `
+                : `<div class="warmup-chip">徒手 / 未填重</div>`
+            }
+          </div>`
+        : '';
+
+      const setsHtml = ex.sets
+        .map(
+          (st, sIdx) => `
+          <div class="set-row ${st.done ? 'done' : ''}" data-ex="${exIdx}" data-set="${sIdx}">
+            <div class="set-idx">#${sIdx + 1}</div>
+            <div class="set-input-wrap">
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                class="set-input tabular"
+                data-field="weight"
+                placeholder="${ex.isBodyweight ? '徒手' : 'kg'}"
+                value="${ex.isBodyweight && !st.weight ? '' : st.weight}"
+              />
+              <span class="set-unit">${ex.isBodyweight && !st.weight ? 'BW' : 'kg'}</span>
+            </div>
+            <div class="set-x">×</div>
+            <div class="set-input-wrap">
+              <input
+                type="number"
+                step="1"
+                min="0"
+                class="set-input tabular"
+                data-field="reps"
+                value="${st.reps}"
+              />
+              <span class="set-unit">次</span>
+            </div>
+            <button class="set-check-btn" data-action="toggleSet" aria-label="完成此組">✓</button>
+          </div>`
+        )
+        .join('');
+
+      const dropStep = ex.name.includes('蹲') || ex.name.includes('硬拉') ? 5 : 2.5;
+
+      return `
+        <div class="ex-card ${allDone ? 'all-done' : ''}" data-ex-idx="${exIdx}" data-drag-idx="${exIdx}">
+          <div class="ex-card-head">
+            <div style="display:flex;align-items:center;gap:4px;min-width:0;">
+              <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+              <div class="ex-title-wrap">
+                <div class="ex-title-line">
+                  <span class="badge badge-${ex.category}">${cat.short}</span>
+                  <span class="ex-name">${escapeHtml(ex.name)}</span>
+                  ${ex.ruleNote ? `<span class="badge badge-cycle">${escapeHtml(ex.ruleNote)}</span>` : ''}
+                </div>
+                <div class="ex-sub tabular">
+                  <span>${ex.sets.length} 組</span>
+                  <span>·</span>
+                  <span>休 ${formatShortMS(ex.restSec)}</span>
+                </div>
+              </div>
+            </div>
+            <div class="ex-actions">
+              <button class="mini-icon-btn" data-action="toggleWarmup" data-ex-id="${ex.id}" title="熱身">🔥</button>
+              <button class="mini-icon-btn" data-action="swapEx" data-ex-idx="${exIdx}" title="調整">✎</button>
+              <button class="mini-icon-btn" data-action="removeEx" data-ex-idx="${exIdx}" title="移除">✕</button>
+            </div>
+          </div>
+          ${warmupHtml}
+          <div class="set-list">${setsHtml}</div>
+          <div class="ex-card-footer">
+            <div class="ex-footer-left">
+              <button class="btn btn-sm btn-secondary" data-action="addSet" data-ex-idx="${exIdx}">＋組</button>
+              <button class="btn btn-sm btn-secondary" data-action="delSet" data-ex-idx="${exIdx}">－組</button>
+              ${
+                !ex.isBodyweight
+                  ? `<button class="btn btn-sm btn-secondary" data-action="dropWeight" data-ex-idx="${exIdx}" data-drop="${dropStep}">-${dropStep}kg</button>`
+                  : ''
+              }
+            </div>
+            <button class="rest-launch-btn ${isPulse ? 'pulse' : ''}" data-action="startRest" data-ex-idx="${exIdx}">
+              ⏱ ${formatShortMS(ex.restSec)}
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  mainView.innerHTML = `
+    <div class="card card-compact">
+      <div class="session-meta-grid">
+        <div>
+          <label class="field-label">日期</label>
+          <input type="date" id="trainDateInput" value="${draft.date}" />
+        </div>
+        <div>
+          <label class="field-label">週次</label>
+          <div class="week-stepper tabular">
+            <button id="btnWeekDec" aria-label="減少週次">−</button>
+            <span class="week-val">W${draft.week}</span>
+            <button id="btnWeekInc" aria-label="增加週次">＋</button>
+          </div>
+        </div>
+      </div>
+      <div class="day-pill-row">${dayPillsHtml}</div>
+    </div>
+
+    <div class="card card-compact cycle-card">
+      <div class="cycle-row">
+        <div class="cycle-lift-tag">BP</div>
+        <select id="selBpPhase">
+          <option value="none" ${draft.cycleSelection.bpPhase === 'none' ? 'selected' : ''}>無</option>
+          <option value="volume" ${draft.cycleSelection.bpPhase === 'volume' ? 'selected' : ''}>儲備</option>
+          <option value="peaking" ${draft.cycleSelection.bpPhase === 'peaking' ? 'selected' : ''}>轉化</option>
+        </select>
+        <select id="selBpStage" ${draft.cycleSelection.bpPhase === 'none' ? 'disabled' : ''}>
+          ${bpStageOptions}
+        </select>
+      </div>
+      <div class="cycle-row">
+        <div class="cycle-lift-tag">SQ</div>
+        <select id="selSqPhase">
+          <option value="none" ${draft.cycleSelection.sqPhase === 'none' ? 'selected' : ''}>無</option>
+          <option value="volume" ${draft.cycleSelection.sqPhase === 'volume' ? 'selected' : ''}>儲備</option>
+          <option value="peaking" ${draft.cycleSelection.sqPhase === 'peaking' ? 'selected' : ''}>轉化</option>
+        </select>
+        <select id="selSqStage" ${draft.cycleSelection.sqPhase === 'none' ? 'disabled' : ''}>
+          ${sqStageOptions}
+        </select>
+      </div>
+    </div>
+
+    <div class="stats-strip tabular">
+      <div class="stat-box">
+        <div class="stat-num accent">${totalSets}</div>
+        <div class="stat-label">當天組數</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num">${doneSets} / ${totalSets}</div>
+        <div class="stat-label">已完成</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num">${draft.exercises.length}</div>
+        <div class="stat-label">動作數</div>
+      </div>
+    </div>
+
+    <div id="trainExercisesWrap">
+      ${exercisesHtml || '<div class="card" style="text-align:center;color:var(--text-dim);">尚未加入動作</div>'}
+    </div>
+
+    <button class="btn btn-secondary btn-block" id="btnAddWorkoutEx" style="margin-bottom:10px;">
+      ＋ 新增動作
+    </button>
+
+    <div class="card card-compact">
+      <input type="text" id="trainNoteInput" placeholder="備註（選填）" value="${escapeHtml(draft.note || '')}" />
+      <div class="save-bar">
+        <button class="btn btn-primary" id="btnSaveSession">儲存</button>
+        <button class="btn btn-secondary" id="btnSyncSession">☁️ 同步</button>
+      </div>
+    </div>
+  `;
+
+  bindTrainEvents();
+}
+
+function applyCycleAndRebuildDraft() {
+  const draft = state.activeDraft;
+  const tpl = state.templates.find((t) => t.id === draft.dayType) || state.templates[0];
+  draft.exercises = buildWorkoutFromTemplate(
+    tpl,
+    getExercisesById(),
+    state.penggeRules,
+    draft.cycleSelection
+  );
+  saveState();
+  renderMain();
+}
+
+function bindTrainEvents() {
+  const draft = state.activeDraft;
+
+  document.getElementById('trainDateInput').addEventListener('change', (e) => {
+    draft.date = e.target.value;
+    saveState();
+    renderTopBar();
+  });
+
+  document.getElementById('btnWeekDec').addEventListener('click', () => {
+    draft.week = Math.max(1, (Number(draft.week) || 1) - 1);
+    state.settings.currentWeek = draft.week;
+    saveState();
+    renderMain();
+  });
+
+  document.getElementById('btnWeekInc').addEventListener('click', () => {
+    draft.week = (Number(draft.week) || 1) + 1;
+    state.settings.currentWeek = draft.week;
+    saveState();
+    renderMain();
+  });
+
+  mainView.querySelectorAll('.day-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextDay = btn.dataset.day;
+      if (nextDay === draft.dayType) return;
+      state.activeDraft = createDraftForDay(
+        nextDay,
+        draft.date,
+        draft.week,
+        clone(draft.cycleSelection)
+      );
+      ui.lastCheckedExId = null;
+      saveState();
+      renderMain();
+    });
+  });
+
+  const selBpPhase = document.getElementById('selBpPhase');
+  const selBpStage = document.getElementById('selBpStage');
+  const selSqPhase = document.getElementById('selSqPhase');
+  const selSqStage = document.getElementById('selSqStage');
+
+  selBpPhase.addEventListener('change', (e) => {
+    draft.cycleSelection.bpPhase = e.target.value;
+    if (e.target.value !== 'none') {
+      draft.cycleSelection.bpStageId = state.penggeRules.BP[e.target.value][0].id;
+    }
+    applyCycleAndRebuildDraft();
+  });
+  selBpStage.addEventListener('change', (e) => {
+    draft.cycleSelection.bpStageId = e.target.value;
+    applyCycleAndRebuildDraft();
+  });
+  selSqPhase.addEventListener('change', (e) => {
+    draft.cycleSelection.sqPhase = e.target.value;
+    if (e.target.value !== 'none') {
+      draft.cycleSelection.sqStageId = state.penggeRules.SQ[e.target.value][0].id;
+    }
+    applyCycleAndRebuildDraft();
+  });
+  selSqStage.addEventListener('change', (e) => {
+    draft.cycleSelection.sqStageId = e.target.value;
+    applyCycleAndRebuildDraft();
+  });
+
+  document.getElementById('trainNoteInput').addEventListener('input', (e) => {
+    draft.note = e.target.value;
+    saveState();
+  });
+
+  const wrap = document.getElementById('trainExercisesWrap');
+  attachDragReorder(wrap, {
+    itemSelector: '.ex-card[data-drag-idx]',
+    onReorder(fromIdx, toIdx) {
+      if (reorderArray(draft.exercises, fromIdx, toIdx)) {
+        saveState();
+        renderMain();
+      }
+    },
+  });
+
+  wrap.addEventListener('input', (e) => {
+    const input = e.target.closest('.set-input');
+    if (!input) return;
+    const row = input.closest('.set-row');
+    const exIdx = Number(row.dataset.ex);
+    const setIdx = Number(row.dataset.set);
+    const field = input.dataset.field;
+    draft.exercises[exIdx].sets[setIdx][field] = input.value === '' ? 0 : Number(input.value);
+    saveState();
+  });
+
+  wrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    if (action === 'toggleSet') {
+      const row = btn.closest('.set-row');
+      const exIdx = Number(row.dataset.ex);
+      const setIdx = Number(row.dataset.set);
+      const ex = draft.exercises[exIdx];
+      const st = ex.sets[setIdx];
+      st.done = !st.done;
+      if (st.done) {
+        ui.lastCheckedExId = ex.id;
+        if (state.settings.autoStartRestOnCheck) {
+          startRestTimer(ex.restSec, ex.name, `${ex.name} 第${setIdx + 1}組`);
+        }
+      }
+      saveState();
+      renderMain();
+      return;
+    }
+
+    if (action === 'toggleWarmup') {
+      const id = btn.dataset.exId;
+      if (ui.expandedWarmupIds.has(id)) ui.expandedWarmupIds.delete(id);
+      else ui.expandedWarmupIds.add(id);
+      renderMain();
+      return;
+    }
+
+    const exIdx = Number(btn.dataset.exIdx);
+    const ex = draft.exercises[exIdx];
+    if (!ex) return;
+
+    if (action === 'startRest') {
+      const completedCount = ex.sets.filter((s) => s.done).length;
+      startRestTimer(ex.restSec, ex.name, `${ex.name} 第${Math.max(1, completedCount)}組`);
+      ui.lastCheckedExId = null;
+      renderMain();
+    } else if (action === 'addSet') {
+      const last = ex.sets[ex.sets.length - 1] || { weight: 0, reps: 8 };
+      ex.sets.push({ weight: last.weight, reps: last.reps, done: false });
+      saveState();
+      renderMain();
+    } else if (action === 'delSet') {
+      if (ex.sets.length > 1) {
+        ex.sets.pop();
+        saveState();
+        renderMain();
+      }
+    } else if (action === 'dropWeight') {
+      const drop = Number(btn.dataset.drop) || 2.5;
+      let changed = 0;
+      ex.sets.forEach((s) => {
+        if (!s.done && s.weight > drop) {
+          s.weight = Math.round((s.weight - drop) * 10) / 10;
+          changed++;
+        }
+      });
+      if (changed === 0 && ex.sets.length > 0) {
+        const last = ex.sets[ex.sets.length - 1];
+        if (last.weight > drop) last.weight = Math.round((last.weight - drop) * 10) / 10;
+      }
+      saveState();
+      renderMain();
+      showToast(`已降重 -${drop}kg`);
+    } else if (action === 'removeEx') {
+      draft.exercises.splice(exIdx, 1);
+      saveState();
+      renderMain();
+    } else if (action === 'swapEx') {
+      openEditWorkoutExSheet(exIdx);
+    }
+  });
+
+  document.getElementById('btnAddWorkoutEx').addEventListener('click', () => {
+    openCategoryExercisePicker((libEx) => {
+      draft.exercises.push({
+        id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        exerciseId: libEx.id,
+        name: libEx.name,
+        category: libEx.category,
+        isBodyweight: !!libEx.isBodyweight,
+        restSec: libEx.defaultRestSec || 120,
+        targetSets: libEx.defaultSets || 3,
+        targetReps: libEx.defaultReps || 8,
+        bindRule: 'none',
+        ruleNote: '',
+        sets: Array.from({ length: libEx.defaultSets || 3 }, () => ({
+          weight: libEx.isBodyweight ? 0 : libEx.workingWeight || 0,
+          reps: libEx.defaultReps || 8,
+          done: false,
+        })),
+      });
+      saveState();
+      closeSheet();
+      renderMain();
+    });
+  });
+
+  document.getElementById('btnSaveSession').addEventListener('click', () => {
+    const saved = persistActiveDraftToSessions();
+    showToast(`已儲存 ${saved.date} (${saved.dayType})`);
+    renderMain();
+  });
+
+  document.getElementById('btnSyncSession').addEventListener('click', () => {
+    const saved = persistActiveDraftToSessions();
+    handleSyncSessionFlow(saved);
+  });
+}
+
+function persistActiveDraftToSessions() {
+  const draft = state.activeDraft;
+  const cycleTags = getCycleTags(state.penggeRules, draft.cycleSelection);
+
+  const sessionObj = {
+    id: draft.editingSessionId || `log_${draft.date}_${draft.dayType.replace(/\s+/g, '')}_${Date.now()}`,
+    date: draft.date,
+    week: Number(draft.week) || 1,
+    dayType: draft.dayType,
+    cycleSelection: clone(draft.cycleSelection),
+    cycleTags,
+    note: draft.note || '',
+    synced: false,
+    exercises: clone(draft.exercises),
+  };
+
+  const existingIdx = state.sessions.findIndex(
+    (s) =>
+      (draft.editingSessionId && s.id === draft.editingSessionId) ||
+      (s.date === sessionObj.date && s.dayType === sessionObj.dayType)
+  );
+  if (existingIdx >= 0) {
+    sessionObj.id = state.sessions[existingIdx].id;
+    state.sessions[existingIdx] = sessionObj;
+  } else {
+    state.sessions.push(sessionObj);
+  }
+  draft.editingSessionId = sessionObj.id;
+
+  const byId = getExercisesById();
+  for (const ex of sessionObj.exercises) {
+    const lib = byId[ex.exerciseId];
+    if (lib && !lib.isBodyweight) {
+      const maxW = Math.max(...ex.sets.map((s) => Number(s.weight) || 0));
+      if (maxW > 0) lib.workingWeight = maxW;
+    }
+  }
+
+  ui.calSelectedDate = sessionObj.date;
+  const [y, m] = sessionObj.date.split('-').map(Number);
+  if (y && m) {
+    ui.calYear = y;
+    ui.calMonth = m - 1;
+  }
+
+  saveState();
+  return sessionObj;
+}
+
+async function handleSyncSessionFlow(sessionObj) {
+  const targetTab = getMonthlyTabName(
+    sessionObj.date,
+    'FIT',
+    state.settings.tabNamingFormat !== 'MMM'
+  );
+
+  if (state.settings.gasWebAppUrl && state.settings.gasWebAppUrl.trim()) {
+    showToast(`同步至 ${targetTab}...`);
+    try {
+      await syncSessionToGAS(state.settings.gasWebAppUrl, sessionObj, state.settings);
+      sessionObj.synced = true;
+      saveState();
+      showToast(`已同步至 ${targetTab}`);
+      renderMain();
+      return;
+    } catch (err) {
+      showToast(`同步失敗：${err.message}`);
+    }
+  }
+
+  const tsv = sessionToTSV(sessionObj);
+  openSheet(
+    `同步 (${targetTab})`,
+    `
+      <div class="field-group">
+        <label class="field-label">Apps Script 網址</label>
+        <input type="url" id="quickGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(state.settings.gasWebAppUrl || '')}" />
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:12px;">
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveAndSyncGas">儲存並同步</button>
+        <button class="btn btn-secondary" id="btnCopyTsvNow">複製 TSV</button>
+      </div>
+      <textarea rows="4" readonly style="font-family:monospace;font-size:12px;">${escapeHtml(tsv)}</textarea>
+    `,
+    (body) => {
+      body.querySelector('#btnCopyTsvNow').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(tsv);
+          showToast('已複製 TSV');
+        } catch {
+          showToast('請手動複製');
+        }
+      });
+      body.querySelector('#btnSaveAndSyncGas').addEventListener('click', async () => {
+        const url = body.querySelector('#quickGasUrl').value.trim();
+        state.settings.gasWebAppUrl = url;
+        saveState();
+        if (!url) {
+          showToast('請輸入部署網址');
+          return;
+        }
+        try {
+          await syncSessionToGAS(url, sessionObj, state.settings);
+          sessionObj.synced = true;
+          saveState();
+          closeSheet();
+          renderMain();
+          showToast(`已同步至 ${targetTab}`);
+        } catch (err) {
+          showToast(`同步錯誤：${err.message}`);
+        }
+      });
+    }
+  );
+}
+
+function openCategoryExercisePicker(onSelect, initialCat = 'main') {
+  let activeCat = initialCat;
+
+  function renderPickerBody(body) {
+    const cats = ['main', 'variant', 'aux'];
+    const filtered = state.exercises.filter((e) => e.category === activeCat);
+    body.innerHTML = `
+      <div class="filter-pills">
+        ${cats
+          .map(
+            (c) =>
+              `<button class="filter-pill ${activeCat === c ? 'active' : ''}" data-cat="${c}">${CATEGORY_META[c].label}</button>`
+          )
+          .join('')}
+      </div>
+      <div>
+        ${filtered
+          .map(
+            (ex) => `
+          <div class="pick-row" data-ex-id="${ex.id}">
+            <strong>${escapeHtml(ex.name)}</strong>
+            <span class="tabular" style="font-size:12.5px;color:var(--text-dim);">
+              ${ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`} · ${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
+            </span>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
+
+    body.querySelectorAll('.filter-pill').forEach((p) => {
+      p.addEventListener('click', () => {
+        activeCat = p.dataset.cat;
+        renderPickerBody(body);
+      });
+    });
+    body.querySelectorAll('.pick-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const picked = state.exercises.find((e) => e.id === row.dataset.exId);
+        if (picked) onSelect(picked);
+      });
+    });
+  }
+
+  openSheet('選擇動作', '', renderPickerBody);
+}
+
+function openEditWorkoutExSheet(exIdx) {
+  const ex = state.activeDraft.exercises[exIdx];
+  openSheet(
+    ex.name,
+    `
+      <div class="field-group">
+        <label class="field-label">組間休息（秒）</label>
+        <div style="display:flex;gap:6px;margin-bottom:8px;">
+          ${[60, 90, 120, 150, 180]
+            .map(
+              (sec) =>
+                `<button class="btn btn-sm ${ex.restSec === sec ? 'btn-primary' : 'btn-secondary'}" data-quick-rest="${sec}">${formatShortMS(sec)}</button>`
+            )
+            .join('')}
+        </div>
+        <input type="number" id="editExRestInput" min="15" max="600" step="15" value="${ex.restSec}" />
+      </div>
+      <div style="display:flex;gap:8px;margin-top:14px;">
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveExEdit">套用</button>
+        <button class="btn btn-secondary" style="flex:1;" id="btnSwapToAnother">⇄ 換動作</button>
+      </div>
+    `,
+    (body) => {
+      const restInput = body.querySelector('#editExRestInput');
+      body.querySelectorAll('[data-quick-rest]').forEach((b) => {
+        b.addEventListener('click', () => {
+          restInput.value = b.dataset.quickRest;
+        });
+      });
+      body.querySelector('#btnSaveExEdit').addEventListener('click', () => {
+        ex.restSec = Math.max(15, Number(restInput.value) || 120);
+        saveState();
+        closeSheet();
+        renderMain();
+      });
+      body.querySelector('#btnSwapToAnother').addEventListener('click', () => {
+        openCategoryExercisePicker((libEx) => {
+          state.activeDraft.exercises[exIdx] = {
+            ...ex,
+            exerciseId: libEx.id,
+            name: libEx.name,
+            category: libEx.category,
+            isBodyweight: !!libEx.isBodyweight,
+            restSec: libEx.defaultRestSec || 120,
+            sets: Array.from({ length: libEx.defaultSets || 3 }, () => ({
+              weight: libEx.isBodyweight ? 0 : libEx.workingWeight || 0,
+              reps: libEx.defaultReps || 8,
+              done: false,
+            })),
+          };
+          saveState();
+          closeSheet();
+          renderMain();
+        }, ex.category);
+      });
+    }
+  );
+}
+
+// ==================== TAB 2: CALENDAR VIEW ====================
+function getSundayWeekRange(isoDate) {
+  const [y, m, d] = (isoDate || todayISO()).split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const start = new Date(dt);
+  start.setDate(dt.getDate() - dt.getDay()); // Sunday
+  const end = new Date(start);
+  end.setDate(start.getDate() + 6); // Saturday
+  const fmt = (dateObj) =>
+    `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
+  return { startISO: fmt(start), endISO: fmt(end) };
+}
+
+function renderCalendarView() {
+  const sessionsByDate = {};
+  for (const s of state.sessions) {
+    if (!sessionsByDate[s.date]) sessionsByDate[s.date] = [];
+    sessionsByDate[s.date].push(s);
+  }
+
+  let bodyHtml = `
+    <div class="segmented">
+      <button class="seg-btn ${ui.calMode === 'month' ? 'active' : ''}" data-cal-mode="month">月曆</button>
+      <button class="seg-btn ${ui.calMode === 'year' ? 'active' : ''}" data-cal-mode="year">年曆</button>
+    </div>
+  `;
+
+  if (ui.calMode === 'month') {
+    bodyHtml += buildMonthCalendarHtml(sessionsByDate);
+  } else {
+    bodyHtml += buildYearCalendarHtml(sessionsByDate);
+  }
+
+  mainView.innerHTML = bodyHtml;
+
+  mainView.querySelectorAll('[data-cal-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.calMode = btn.dataset.calMode;
+      renderMain();
+    });
+  });
+
+  if (ui.calMode === 'month') bindMonthCalendarEvents();
+  else bindYearCalendarEvents();
+}
+
+function buildMonthCalendarHtml(sessionsByDate) {
+  const year = ui.calYear;
+  const month = ui.calMonth;
+  const firstDay = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const startOffset = firstDay.getDay(); // Sunday = 0 (日 一 二 三 四 五 六)
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+
+  const monthSessions = state.sessions.filter((s) => s.date.startsWith(monthPrefix));
+  const maxWeek = monthSessions.reduce((m, s) => Math.max(m, Number(s.week) || 0), 0);
+
+  // Weekly sets for the Sun–Sat week containing ui.calSelectedDate
+  const { startISO, endISO } = getSundayWeekRange(ui.calSelectedDate);
+  const weekSessions = state.sessions.filter((s) => s.date >= startISO && s.date <= endISO);
+  const weekSets = weekSessions.reduce(
+    (sum, s) => sum + s.exercises.reduce((a, e) => a + e.sets.length, 0),
+    0
+  );
+  const weekNum = weekSessions.reduce((m, s) => Math.max(m, Number(s.week) || 0), 0);
+  const today = todayISO();
+
+  let cellsHtml = '';
+  for (let i = 0; i < startOffset; i++) {
+    cellsHtml += `<div class="cal-cell empty"></div>`;
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+    const logs = sessionsByDate[iso] || [];
+    const isSel = ui.calSelectedDate === iso;
+    const isToday = iso === today;
+
+    let pills = '';
+    if (logs.length > 0) {
+      const first = logs[0];
+      const c = DAY_COLORS[first.dayType] || '#738BFF';
+      const shortDay = first.dayType.replace('PUSH ', '推').replace('PULL ', '拉');
+      pills += `<span class="cal-pill" style="background:${c}28;color:${c};">${escapeHtml(shortDay)}</span>`;
+      const allTags = logs.flatMap((l) => l.cycleTags || []);
+      if (allTags.length > 0) {
+        pills += `<span class="cal-pill cal-pill-cycle">${escapeHtml(allTags[0].code)}</span>`;
+      } else if (logs.length > 1) {
+        pills += `<span class="cal-pill" style="background:#282832;color:#C4C4D0;">+${logs.length - 1}</span>`;
+      }
+    }
+
+    cellsHtml += `
+      <div class="cal-cell ${logs.length ? 'has-log' : ''} ${isSel ? 'selected' : ''} ${isToday ? 'today' : ''}" data-date="${iso}">
+        <span class="cal-day-num tabular">${d}</span>
+        ${pills}
+      </div>
+    `;
+  }
+
+  const selLogs = sessionsByDate[ui.calSelectedDate] || [];
+  let detailHtml = '';
+  if (selLogs.length === 0) {
+    detailHtml = `
+      <div class="card" style="text-align:center;">
+        <div style="font-weight:700;margin-bottom:8px;">${ui.calSelectedDate}</div>
+        <button class="btn btn-primary btn-sm" id="btnBackdateLog">＋ 補登</button>
+      </div>
+    `;
+  } else {
+    detailHtml =
+      selLogs
+        .map((s) => {
+          const setsCount = s.exercises.reduce((a, e) => a + e.sets.length, 0);
+          return `
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:16px;">${escapeHtml(s.dayType)}</strong>
+                <span class="badge badge-main">W${s.week}</span>
+                ${(s.cycleTags || []).map((t) => `<span class="badge badge-cycle">${escapeHtml(t.code)}</span>`).join('')}
+              </div>
+              <span class="tabular" style="font-size:12px;color:var(--text-dim);">${setsCount}組</span>
+            </div>
+            ${s.exercises
+              .map(
+                (ex) => `
+                <div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,0.05);font-size:13px;">
+                  <span style="font-weight:600;white-space:nowrap;">${escapeHtml(ex.name)}</span>
+                  <span class="tabular" style="color:var(--text-dim);text-align:right;">
+                    ${ex.sets.map((st) => (ex.isBodyweight && !st.weight ? `${st.reps}下` : `${st.weight}×${st.reps}`)).join(' · ')}
+                  </span>
+                </div>`
+              )
+              .join('')}
+            <div style="display:flex;gap:6px;margin-top:10px;">
+              <button class="btn btn-sm btn-primary" data-cal-edit="${s.id}">✎ 編輯</button>
+              <button class="btn btn-sm btn-secondary" data-cal-sync="${s.id}">☁️ 同步</button>
+              <button class="btn btn-sm btn-danger" data-cal-del="${s.id}">刪除</button>
+            </div>
+          </div>
+        `;
+        })
+        .join('') +
+      `<button class="btn btn-secondary btn-sm btn-block" id="btnBackdateLog">＋ 同日加練</button>`;
+  }
+
+  return `
+    <div class="stats-strip tabular">
+      <div class="stat-box">
+        <div class="stat-num">${monthSessions.length}</div>
+        <div class="stat-label">本月場次</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num accent">${weekSets}</div>
+        <div class="stat-label">${weekNum ? `W${weekNum} 週組數` : '當週組數'}</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num">${maxWeek ? `W${maxWeek}` : '—'}</div>
+        <div class="stat-label">最新週次</div>
+      </div>
+    </div>
+
+    <div class="card card-compact">
+      <div class="cal-header">
+        <button class="icon-btn" id="btnPrevMonth">‹</button>
+        <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
+        <button class="icon-btn" id="btnNextMonth">›</button>
+      </div>
+      <div class="cal-weekdays">
+        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+      </div>
+      <div class="cal-grid">${cellsHtml}</div>
+    </div>
+
+    ${detailHtml}
+  `;
+}
+
+function bindMonthCalendarEvents() {
+  document.getElementById('btnPrevMonth').addEventListener('click', () => {
+    if (ui.calMonth === 0) {
+      ui.calMonth = 11;
+      ui.calYear -= 1;
+    } else ui.calMonth -= 1;
+    renderMain();
+  });
+  document.getElementById('btnNextMonth').addEventListener('click', () => {
+    if (ui.calMonth === 11) {
+      ui.calMonth = 0;
+      ui.calYear += 1;
+    } else ui.calMonth += 1;
+    renderMain();
+  });
+
+  mainView.querySelectorAll('.cal-cell[data-date]').forEach((cell) => {
+    cell.addEventListener('click', () => {
+      ui.calSelectedDate = cell.dataset.date;
+      renderMain();
+    });
+  });
+
+  const backdateBtn = document.getElementById('btnBackdateLog');
+  if (backdateBtn) {
+    backdateBtn.addEventListener('click', () => {
+      state.activeDraft = createDraftForDay(
+        state.activeDraft.dayType || state.templates[0].id,
+        ui.calSelectedDate,
+        state.settings.currentWeek
+      );
+      saveState();
+      ui.activeTab = 'train';
+      renderAll();
+    });
+  }
+
+  mainView.querySelectorAll('[data-cal-edit]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const s = state.sessions.find((x) => x.id === b.dataset.calEdit);
+      if (!s) return;
+      state.activeDraft = {
+        editingSessionId: s.id,
+        date: s.date,
+        week: s.week,
+        dayType: s.dayType,
+        cycleSelection: s.cycleSelection || {
+          bpPhase: 'none',
+          bpStageId: 'BP1',
+          sqPhase: 'none',
+          sqStageId: 'SQ1',
+        },
+        note: s.note || '',
+        exercises: clone(s.exercises),
+      };
+      saveState();
+      ui.activeTab = 'train';
+      renderAll();
+    });
+  });
+
+  mainView.querySelectorAll('[data-cal-sync]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const s = state.sessions.find((x) => x.id === b.dataset.calSync);
+      if (s) handleSyncSessionFlow(s);
+    });
+  });
+
+  mainView.querySelectorAll('[data-cal-del]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const s = state.sessions.find((x) => x.id === b.dataset.calDel);
+      if (!s) return;
+      openConfirmSheet('刪除訓練紀錄', `確定刪除 ${s.date} ${s.dayType}？`, '確定刪除', () => {
+        state.sessions = state.sessions.filter((x) => x.id !== s.id);
+        saveState();
+        renderMain();
+        showToast('已刪除');
+      });
+    });
+  });
+}
+
+function buildYearCalendarHtml(sessionsByDate) {
+  const year = ui.calYear;
+  const yearSessions = state.sessions
+    .filter((s) => s.date.startsWith(`${year}-`))
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
+
+  let monthsHtml = '';
+  for (let m = 0; m < 12; m++) {
+    const prefix = `${year}-${String(m + 1).padStart(2, '0')}`;
+    const daysInMonth = new Date(year, m + 1, 0).getDate();
+    let count = 0;
+    let dots = '';
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${prefix}-${String(d).padStart(2, '0')}`;
+      const logs = sessionsByDate[iso] || [];
+      if (logs.length > 0) {
+        count += logs.length;
+        const c = DAY_COLORS[logs[0].dayType] || '#738BFF';
+        dots += `<span class="mini-dot" style="background:${c};"></span>`;
+      } else {
+        dots += `<span class="mini-dot"></span>`;
+      }
+    }
+    monthsHtml += `
+      <div class="year-month-card ${m === ui.calMonth ? 'active' : ''}" data-jump-month="${m}">
+        <div class="year-month-head">
+          <span>${m + 1}月</span>
+          <span class="year-month-count tabular">${count}</span>
+        </div>
+        <div class="mini-dots-grid">${dots}</div>
+      </div>
+    `;
+  }
+
+  const timelineHtml = yearSessions.slice(0, 14).map((s) => {
+    const tags = (s.cycleTags || [])
+      .map((t) => `<span class="badge badge-cycle">${escapeHtml(t.code)}</span>`)
+      .join(' ');
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.05);font-size:13px;">
+        <div>
+          <span class="tabular" style="color:var(--text-dim);margin-right:6px;">${s.date.slice(5)}</span>
+          <strong>${escapeHtml(s.dayType)}</strong>
+          <span class="badge badge-main" style="margin-left:4px;">W${s.week}</span>
+        </div>
+        <div>${tags || `<span class="tabular" style="font-size:12px;color:var(--text-muted);">${s.exercises.reduce((a, e) => a + e.sets.length, 0)}組</span>`}</div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="card card-compact">
+      <div class="cal-header" style="margin-bottom:0;">
+        <button class="icon-btn" id="btnPrevYear">‹</button>
+        <div class="cal-month-title tabular">${year} 年 · ${yearSessions.length} 場</div>
+        <button class="icon-btn" id="btnNextYear">›</button>
+      </div>
+    </div>
+    <div class="year-grid">${monthsHtml}</div>
+    <div class="card">
+      ${timelineHtml || '<div style="color:var(--text-dim);font-size:13px;">無紀錄</div>'}
+    </div>
+  `;
+}
+
+function bindYearCalendarEvents() {
+  document.getElementById('btnPrevYear').addEventListener('click', () => {
+    ui.calYear -= 1;
+    renderMain();
+  });
+  document.getElementById('btnNextYear').addEventListener('click', () => {
+    ui.calYear += 1;
+    renderMain();
+  });
+  mainView.querySelectorAll('[data-jump-month]').forEach((card) => {
+    card.addEventListener('click', () => {
+      ui.calMonth = Number(card.dataset.jumpMonth);
+      ui.calMode = 'month';
+      renderMain();
+    });
+  });
+}
+
+// ==================== TAB 3: PLAN EDITOR VIEW ====================
+function renderPlanView() {
+  let html = `
+    <div class="segmented">
+      <button class="seg-btn ${ui.planSubTab === 'templates' ? 'active' : ''}" data-plan-sub="templates">訓練日</button>
+      <button class="seg-btn ${ui.planSubTab === 'rules' ? 'active' : ''}" data-plan-sub="rules">動態規則</button>
+    </div>
+  `;
+
+  if (ui.planSubTab === 'templates') {
+    html += buildTemplateEditorHtml();
+  } else {
+    html += buildPenggeRulesEditorHtml();
+  }
+
+  mainView.innerHTML = html;
+
+  mainView.querySelectorAll('[data-plan-sub]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.planSubTab = b.dataset.planSub;
+      renderMain();
+    });
+  });
+
+  if (ui.planSubTab === 'templates') bindTemplateEditorEvents();
+  else bindPenggeRulesEvents();
+}
+
+function buildTemplateEditorHtml() {
+  if (!state.templates.find((t) => t.id === ui.planSelectedDayId)) {
+    ui.planSelectedDayId = state.templates[0]?.id;
+  }
+  const tpl = state.templates.find((t) => t.id === ui.planSelectedDayId) || state.templates[0];
+  const byId = getExercisesById();
+
+  const simSel = {
+    bpPhase: ui.planSimBpPhase,
+    bpStageId: ui.planSimBpStage,
+    sqPhase: ui.planSimSqPhase,
+    sqStageId: ui.planSimSqStage,
+  };
+  const simBuilt = buildWorkoutFromTemplate(tpl, byId, state.penggeRules, simSel);
+  const simSets = simBuilt.reduce((a, x) => a + x.sets.length, 0);
+  const baseSets = tpl.items.reduce((a, x) => a + (Number(x.sets) || 0), 0);
+
+  const itemsHtml = tpl.items
+    .map((item, idx) => {
+      const lib = byId[item.exerciseId];
+      if (!lib) return '';
+      const cat = CATEGORY_META[lib.category] || CATEGORY_META.aux;
+      const bindLabel = BIND_RULE_LABELS[item.bindRule || 'none'];
+      return `
+        <div class="plan-item-card" data-drag-idx="${idx}">
+          <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+          <div class="plan-item-main">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge badge-${lib.category}">${cat.short}</span>
+              <strong>${escapeHtml(lib.name)}</strong>
+              ${item.bindRule && item.bindRule !== 'none' ? `<span class="badge badge-cycle">${escapeHtml(bindLabel)}</span>` : ''}
+            </div>
+            <div class="plan-item-meta tabular">
+              <span>${item.sets}×${item.reps}</span>
+              <span>·</span>
+              <span>休 ${formatShortMS(item.restSec || lib.defaultRestSec)}</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="mini-icon-btn" data-tpl-edit="${idx}" title="編輯">✎</button>
+            <button class="mini-icon-btn" data-tpl-del="${idx}" title="移除">✕</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="card card-compact">
+      <div class="day-pill-row" style="margin-bottom:10px;">
+        ${state.templates
+          .map(
+            (t) =>
+              `<button class="day-pill ${tpl.id === t.id ? 'active' : ''}" data-sel-tpl="${escapeHtml(t.id)}">${escapeHtml(t.name)}</button>`
+          )
+          .join('')}
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-dim);">
+        <span class="tabular">預設 <strong style="color:var(--text);">${baseSets}</strong> 組</span>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm btn-secondary" id="btnAddNewTpl">＋ 新增</button>
+          <button class="btn btn-sm btn-danger" id="btnDeleteTpl" ${state.templates.length <= 1 ? 'disabled' : ''}>刪除</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card card-compact cycle-card">
+      <div class="field-row" style="margin-bottom:0;">
+        <select id="simBpSelect">
+          <option value="none:">BP 預覽：無</option>
+          ${state.penggeRules.BP.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimBpPhase === 'volume' && ui.planSimBpStage === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`).join('')}
+          ${state.penggeRules.BP.peaking.map((r) => `<option value="peaking:${r.id}" ${ui.planSimBpPhase === 'peaking' && ui.planSimBpStage === r.id ? 'selected' : ''}>${r.code}</option>`).join('')}
+        </select>
+        <select id="simSqSelect">
+          <option value="none:">SQ 預覽：無</option>
+          ${state.penggeRules.SQ.volume.map((r) => `<option value="volume:${r.id}" ${ui.planSimSqPhase === 'volume' && ui.planSimSqStage === r.id ? 'selected' : ''}>${r.code} (${r.mainSets}×${r.mainReps})</option>`).join('')}
+          ${state.penggeRules.SQ.peaking.map((r) => `<option value="peaking:${r.id}" ${ui.planSimSqPhase === 'peaking' && ui.planSimSqStage === r.id ? 'selected' : ''}>${r.code}</option>`).join('')}
+        </select>
+      </div>
+      ${
+        ui.planSimBpPhase !== 'none' || ui.planSimSqPhase !== 'none'
+          ? `<div class="cycle-tip tabular" style="margin-top:8px;">
+              共 ${simSets} 組 · ${simBuilt.map((x) => `${x.name} ${x.sets.length}×${x.targetReps}`).join(' · ')}
+            </div>`
+          : ''
+      }
+    </div>
+
+    <div id="planItemsList">${itemsHtml}</div>
+
+    <div style="display:flex;gap:8px;margin-top:6px;">
+      <button class="btn btn-primary" style="flex:1;" id="btnAddTplItem">＋ 新增動作</button>
+      <button class="btn btn-secondary" id="btnApplyTplToTrain">載入訓練</button>
+    </div>
+  `;
+}
+
+function bindTemplateEditorEvents() {
+  const tpl = state.templates.find((t) => t.id === ui.planSelectedDayId) || state.templates[0];
+
+  const listEl = document.getElementById('planItemsList');
+  attachDragReorder(listEl, {
+    itemSelector: '.plan-item-card[data-drag-idx]',
+    onReorder(fromIdx, toIdx) {
+      if (reorderArray(tpl.items, fromIdx, toIdx)) {
+        saveState();
+        renderMain();
+      }
+    },
+  });
+
+  mainView.querySelectorAll('[data-sel-tpl]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.planSelectedDayId = b.dataset.selTpl;
+      renderMain();
+    });
+  });
+
+  document.getElementById('simBpSelect').addEventListener('change', (e) => {
+    const [phase, stage] = e.target.value.split(':');
+    ui.planSimBpPhase = phase;
+    ui.planSimBpStage = stage || 'BP1';
+    renderMain();
+  });
+  document.getElementById('simSqSelect').addEventListener('change', (e) => {
+    const [phase, stage] = e.target.value.split(':');
+    ui.planSimSqPhase = phase;
+    ui.planSimSqStage = stage || 'SQ1';
+    renderMain();
+  });
+
+  mainView.querySelectorAll('[data-tpl-del]').forEach((b) => {
+    b.addEventListener('click', () => {
+      tpl.items.splice(Number(b.dataset.tplDel), 1);
+      saveState();
+      renderMain();
+    });
+  });
+
+  mainView.querySelectorAll('[data-tpl-edit]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const idx = Number(b.dataset.tplEdit);
+      const item = tpl.items[idx];
+      const lib = getExercisesById()[item.exerciseId];
+      openSheet(
+        lib?.name || '編輯',
+        `
+          <div class="field-row">
+            <div>
+              <label class="field-label">組數</label>
+              <input type="number" id="tplItemSets" min="1" max="12" value="${item.sets}" />
+            </div>
+            <div>
+              <label class="field-label">次數</label>
+              <input type="number" id="tplItemReps" min="1" max="30" value="${item.reps}" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div>
+              <label class="field-label">組休（秒）</label>
+              <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${item.restSec || lib?.defaultRestSec || 120}" />
+            </div>
+            <div>
+              <label class="field-label">動態綁定</label>
+              <select id="tplItemBind">
+                ${Object.entries(BIND_RULE_LABELS)
+                  .map(
+                    ([k, label]) =>
+                      `<option value="${k}" ${(item.bindRule || 'none') === k ? 'selected' : ''}>${label}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-block" id="btnSaveTplItem">儲存</button>
+        `,
+        (body) => {
+          body.querySelector('#btnSaveTplItem').addEventListener('click', () => {
+            item.sets = Math.max(1, Number(body.querySelector('#tplItemSets').value) || 3);
+            item.reps = Math.max(1, Number(body.querySelector('#tplItemReps').value) || 8);
+            item.restSec = Math.max(15, Number(body.querySelector('#tplItemRest').value) || 120);
+            item.bindRule = body.querySelector('#tplItemBind').value;
+            saveState();
+            closeSheet();
+            renderMain();
+          });
+        }
+      );
+    });
+  });
+
+  document.getElementById('btnAddTplItem').addEventListener('click', () => {
+    openCategoryExercisePicker((libEx) => {
+      tpl.items.push({
+        exerciseId: libEx.id,
+        sets: libEx.defaultSets || 3,
+        reps: libEx.defaultReps || 8,
+        restSec: libEx.defaultRestSec || 120,
+        bindRule: 'none',
+      });
+      saveState();
+      closeSheet();
+      renderMain();
+    });
+  });
+
+  document.getElementById('btnApplyTplToTrain').addEventListener('click', () => {
+    state.activeDraft = createDraftForDay(
+      tpl.id,
+      state.activeDraft.date,
+      state.activeDraft.week,
+      {
+        bpPhase: ui.planSimBpPhase,
+        bpStageId: ui.planSimBpStage,
+        sqPhase: ui.planSimSqPhase,
+        sqStageId: ui.planSimSqStage,
+      }
+    );
+    saveState();
+    ui.activeTab = 'train';
+    renderAll();
+  });
+
+  document.getElementById('btnAddNewTpl').addEventListener('click', () => {
+    openSheet(
+      '新增訓練日',
+      `
+        <div class="field-group">
+          <label class="field-label">名稱</label>
+          <input type="text" id="newTplName" placeholder="例：UPPER / LEGS" />
+        </div>
+        <button class="btn btn-primary btn-block" id="btnCreateTplConfirm">建立</button>
+      `,
+      (body) => {
+        body.querySelector('#btnCreateTplConfirm').addEventListener('click', () => {
+          const name = body.querySelector('#newTplName').value.trim();
+          if (!name) return;
+          if (state.templates.some((t) => t.id === name)) {
+            showToast('已有相同名稱');
+            return;
+          }
+          state.templates.push({ id: name, name, color: '#FBBF24', items: [] });
+          ui.planSelectedDayId = name;
+          saveState();
+          closeSheet();
+          renderMain();
+          showToast(`已建立 ${name}`);
+        });
+      }
+    );
+  });
+
+  document.getElementById('btnDeleteTpl').addEventListener('click', () => {
+    if (state.templates.length <= 1) {
+      showToast('至少需保留一個訓練日');
+      return;
+    }
+    openConfirmSheet(
+      '刪除訓練日',
+      `確定要刪除「${tpl.name}」嗎？此操作無法復原。`,
+      '確定刪除',
+      () => {
+        state.templates = state.templates.filter((t) => t.id !== tpl.id);
+        ui.planSelectedDayId = state.templates[0].id;
+        if (state.activeDraft.dayType === tpl.id) {
+          state.activeDraft = createDraftForDay(
+            state.templates[0].id,
+            state.activeDraft.date,
+            state.activeDraft.week
+          );
+        }
+        saveState();
+        renderMain();
+        showToast(`已刪除 ${tpl.name}`);
+      }
+    );
+  });
+}
+
+function buildPenggeRulesEditorHtml() {
+  const list = state.penggeRules[ui.ruleLift][ui.rulePhase] || [];
+  return `
+    <div class="card card-compact">
+      <div class="field-row" style="margin-bottom:0;">
+        <select id="ruleLiftSel">
+          <option value="BP" ${ui.ruleLift === 'BP' ? 'selected' : ''}>臥推 (BP)</option>
+          <option value="SQ" ${ui.ruleLift === 'SQ' ? 'selected' : ''}>深蹲 (SQ)</option>
+        </select>
+        <select id="rulePhaseSel">
+          <option value="volume" ${ui.rulePhase === 'volume' ? 'selected' : ''}>儲備期</option>
+          <option value="peaking" ${ui.rulePhase === 'peaking' ? 'selected' : ''}>轉化期</option>
+        </select>
+      </div>
+    </div>
+
+    ${list
+      .map(
+        (r, idx) => `
+      <div class="rule-row-card" data-rule-idx="${idx}">
+        <span class="badge badge-cycle">${escapeHtml(r.code)}</span>
+        <div class="rule-grid-inputs tabular">
+          <div class="rule-mini-field">
+            <label>主組</label>
+            <input type="number" min="1" max="12" data-rfield="mainSets" value="${r.mainSets}" />
+          </div>
+          <div class="rule-mini-field">
+            <label>主次</label>
+            <input type="number" min="1" max="20" data-rfield="mainReps" value="${r.mainReps}" />
+          </div>
+          <div class="rule-mini-field">
+            <label>輔1</label>
+            <input type="number" min="0" max="8" data-rfield="aux1Sets" value="${r.aux1Sets}" />
+          </div>
+          <div class="rule-mini-field">
+            <label>輔2</label>
+            <input type="number" min="0" max="8" data-rfield="aux2Sets" value="${r.aux2Sets}" />
+          </div>
+        </div>
+      </div>
+    `
+      )
+      .join('')}
+
+    <button class="btn btn-secondary btn-sm btn-block" id="btnResetRules">↺ 重置預設</button>
+  `;
+}
+
+function bindPenggeRulesEvents() {
+  document.getElementById('ruleLiftSel').addEventListener('change', (e) => {
+    ui.ruleLift = e.target.value;
+    renderMain();
+  });
+  document.getElementById('rulePhaseSel').addEventListener('change', (e) => {
+    ui.rulePhase = e.target.value;
+    renderMain();
+  });
+
+  mainView.querySelectorAll('.rule-row-card input').forEach((inp) => {
+    inp.addEventListener('change', (e) => {
+      const card = e.target.closest('.rule-row-card');
+      const idx = Number(card.dataset.ruleIdx);
+      const field = e.target.dataset.rfield;
+      state.penggeRules[ui.ruleLift][ui.rulePhase][idx][field] = Math.max(
+        0,
+        Number(e.target.value) || 0
+      );
+      saveState();
+      showToast('已更新');
+    });
+  });
+
+  document.getElementById('btnResetRules').addEventListener('click', () => {
+    state.penggeRules = clone(DEFAULT_PENGGE_RULES);
+    saveState();
+    renderMain();
+    showToast('已重置');
+  });
+}
+
+// ==================== TAB 4: LIBRARY VIEW (Clean Compact + Tap to Expand!) ====================
+function renderLibraryView() {
+  const filtered =
+    ui.libFilter === 'all'
+      ? state.exercises
+      : state.exercises.filter((e) => e.category === ui.libFilter);
+
+  const cardsHtml = filtered
+    .map((ex, idx) => {
+      const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
+      const expanded = ui.expandedLibIds.has(ex.id);
+      const weightText = ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`;
+
+      let detailHtml = '';
+      if (expanded) {
+        const metrics = calculateMetrics(
+          ex.workingWeight,
+          ex.defaultSets,
+          ex.defaultReps,
+          state.settings.plateStep
+        );
+        detailHtml = `
+          <div class="lib-detail-pane" data-no-drag>
+            ${
+              !ex.isBodyweight && metrics.e1rm
+                ? `
+                  <div class="lib-metrics-bar tabular" style="margin-top:0;">
+                    <div class="lib-metric">
+                      <div class="lib-metric-k">單組 %</div>
+                      <div class="lib-metric-v">${formatPct(metrics.singlePct)}</div>
+                    </div>
+                    <div class="lib-metric">
+                      <div class="lib-metric-k">多組 %</div>
+                      <div class="lib-metric-v" style="color:var(--cyan);">${formatPct(metrics.multiPct)}</div>
+                    </div>
+                    <div class="lib-metric">
+                      <div class="lib-metric-k">1RM</div>
+                      <div class="lib-metric-v" style="color:var(--accent);">${formatKg(metrics.e1rm)}</div>
+                    </div>
+                  </div>
+                  <div class="lib-warmups tabular">
+                    ${metrics.warmups
+                      .map(
+                        (w) => `
+                        <div class="lib-wu-pill">
+                          <small>${w.pct}</small>
+                          <strong>${formatKg(w.weight)} kg</strong>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>
+                `
+                : `<div style="font-size:12.5px;color:var(--text-dim);margin-bottom:8px;">徒手動作</div>`
+            }
+            <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+              <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">✎ 編輯</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="lib-card ${expanded ? 'expanded' : ''}" data-lib-id="${ex.id}" data-drag-idx="${idx}">
+          <div class="lib-summary-row">
+            <div class="lib-summary-left">
+              <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+              <span class="badge badge-${ex.category}">${cat.short}</span>
+              <strong style="font-size:15.5px;">${escapeHtml(ex.name)}</strong>
+            </div>
+            <div class="lib-summary-right tabular">
+              <span><strong style="color:var(--text);">${weightText}</strong> · ${ex.defaultSets}×${ex.defaultReps}</span>
+              <span class="badge badge-unsync">⏱ ${formatShortMS(ex.defaultRestSec)}</span>
+            </div>
+          </div>
+          ${detailHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  mainView.innerHTML = `
+    <div class="filter-pills">
+      <button class="filter-pill ${ui.libFilter === 'all' ? 'active' : ''}" data-lf="all">全部</button>
+      <button class="filter-pill ${ui.libFilter === 'main' ? 'active' : ''}" data-lf="main">主項</button>
+      <button class="filter-pill ${ui.libFilter === 'variant' ? 'active' : ''}" data-lf="variant">變式</button>
+      <button class="filter-pill ${ui.libFilter === 'aux' ? 'active' : ''}" data-lf="aux">輔項</button>
+    </div>
+
+    <div id="libListWrap">${cardsHtml}</div>
+  `;
+
+  mainView.querySelectorAll('[data-lf]').forEach((p) => {
+    p.addEventListener('click', () => {
+      ui.libFilter = p.dataset.lf;
+      renderMain();
+    });
+  });
+
+  const listWrap = document.getElementById('libListWrap');
+  attachDragReorder(listWrap, {
+    itemSelector: '.lib-card[data-drag-idx]',
+    onReorder(fromIdx, toIdx) {
+      if (ui.libFilter === 'all') {
+        if (reorderArray(state.exercises, fromIdx, toIdx)) {
+          saveState();
+          renderMain();
+        }
+      } else {
+        // Reorder within the filtered category slice while preserving global order of other categories
+        const indices = [];
+        state.exercises.forEach((ex, i) => {
+          if (ex.category === ui.libFilter) indices.push(i);
+        });
+        const subset = indices.map((i) => state.exercises[i]);
+        if (reorderArray(subset, fromIdx, toIdx)) {
+          indices.forEach((globalIdx, k) => {
+            state.exercises[globalIdx] = subset[k];
+          });
+          saveState();
+          renderMain();
+        }
+      }
+    },
+  });
+
+  listWrap.addEventListener('click', (e) => {
+    const editBtn = e.target.closest('[data-lib-edit]');
+    if (editBtn) {
+      e.stopPropagation();
+      const ex = state.exercises.find((x) => x.id === editBtn.dataset.libEdit);
+      if (ex) openExerciseFormSheet(ex);
+      return;
+    }
+    const card = e.target.closest('.lib-card');
+    if (!card) return;
+    if (e.target.closest('.drag-handle')) return;
+    const id = card.dataset.libId;
+    if (ui.expandedLibIds.has(id)) ui.expandedLibIds.delete(id);
+    else ui.expandedLibIds.add(id);
+    renderMain();
+  });
+}
+
+function openExerciseFormSheet(ex) {
+  const isNew = !ex;
+  const data = ex || {
+    name: '',
+    category: 'main',
+    defaultSets: 5,
+    defaultReps: 5,
+    workingWeight: 40,
+    defaultRestSec: 180,
+    isBodyweight: false,
+  };
+
+  openSheet(
+    isNew ? '新增動作' : data.name,
+    `
+      <div class="field-group">
+        <label class="field-label">動作名稱</label>
+        <input type="text" id="exFormName" value="${escapeHtml(data.name)}" />
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">分類</label>
+          <select id="exFormCat">
+            <option value="main" ${data.category === 'main' ? 'selected' : ''}>主項</option>
+            <option value="variant" ${data.category === 'variant' ? 'selected' : ''}>變式</option>
+            <option value="aux" ${data.category === 'aux' ? 'selected' : ''}>輔項</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">組休（秒）</label>
+          <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">組數</label>
+          <input type="number" id="exFormSets" min="1" max="15" value="${data.defaultSets}" />
+        </div>
+        <div>
+          <label class="field-label">次數</label>
+          <input type="number" id="exFormReps" min="1" max="30" value="${data.defaultReps}" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">重量 (kg)</label>
+          <input type="number" id="exFormWeight" step="0.5" min="0" value="${data.workingWeight}" />
+        </div>
+        <div>
+          <label class="field-label">負重</label>
+          <select id="exFormBw">
+            <option value="0" ${!data.isBodyweight ? 'selected' : ''}>負重</option>
+            <option value="1" ${data.isBodyweight ? 'selected' : ''}>徒手</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveExForm">儲存</button>
+        ${!isNew ? `<button class="btn btn-danger" id="btnDelExForm">刪除</button>` : ''}
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btnSaveExForm').addEventListener('click', () => {
+        const name = body.querySelector('#exFormName').value.trim();
+        if (!name) return;
+        const updated = {
+          id: isNew ? `ex_${Date.now()}` : ex.id,
+          name,
+          category: body.querySelector('#exFormCat').value,
+          defaultRestSec: Math.max(15, Number(body.querySelector('#exFormRest').value) || 120),
+          defaultSets: Math.max(1, Number(body.querySelector('#exFormSets').value) || 3),
+          defaultReps: Math.max(1, Number(body.querySelector('#exFormReps').value) || 8),
+          workingWeight: Math.max(0, Number(body.querySelector('#exFormWeight').value) || 0),
+          isBodyweight: body.querySelector('#exFormBw').value === '1',
+        };
+        if (isNew) state.exercises.push(updated);
+        else Object.assign(ex, updated);
+        saveState();
+        closeSheet();
+        renderMain();
+      });
+
+      const delBtn = body.querySelector('#btnDelExForm');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => {
+          openConfirmSheet('刪除動作', `確定刪除「${ex.name}」？`, '確定刪除', () => {
+            state.exercises = state.exercises.filter((x) => x.id !== ex.id);
+            saveState();
+            renderMain();
+          });
+        });
+      }
+    }
+  );
+}
+
+// ==================== TAB 5: TIMER VIEW ====================
+function renderTimerView() {
+  const snap = timer.getSnapshot();
+  const isRinging = snap.status === 'ringing';
+  const isLive = snap.status === 'running' || snap.status === 'paused' || isRinging;
+
+  const topTabsHtml = `
+    <div class="timer-top-tabs">
+      <button class="timer-mode-tab ${ui.timerSubTab === 'picker' ? 'active' : ''}" data-tmode="picker">計時器</button>
+      <button class="timer-mode-tab ${ui.timerSubTab === 'running' ? 'active' : ''}" data-tmode="running">
+        正在計時 ${isLive ? '<span class="timer-live-badge"></span>' : ''}
+      </button>
+    </div>
+  `;
+
+  if (ui.timerSubTab === 'running') {
+    const circ = 2 * Math.PI * 108;
+    const offset = circ * (1 - snap.progress);
+    const hasActive = snap.status !== 'idle';
+
+    mainView.innerHTML = `
+      ${topTabsHtml}
+      <div class="countdown-stage">
+        <div class="ring-wrap">
+          <svg class="ring-svg" viewBox="0 0 248 248">
+            <circle class="ring-bg" cx="124" cy="124" r="108"></circle>
+            <circle class="ring-fg" id="ringFgCircle" cx="124" cy="124" r="108"
+              style="stroke:${isRinging ? '#F87171' : '#738BFF'};"
+              stroke-dasharray="${circ}" stroke-dashoffset="${hasActive ? offset : 0}"></circle>
+          </svg>
+          <div class="ring-center">
+            <div class="ring-time tabular" id="ringTimeText">${formatHMS(hasActive ? snap.remainingSec : ui.pickerSec)}</div>
+            <div class="ring-label" id="ringContextLabel">${
+              isRinging
+                ? '時間到！點擊 ■ 停止'
+                : hasActive
+                  ? escapeHtml(snap.contextText || snap.label)
+                  : '尚未啟動'
+            }</div>
+          </div>
+        </div>
+
+        ${
+          !isRinging
+            ? `<div class="countdown-adjust-row">
+                <button class="btn btn-secondary btn-sm" id="btnTimerMinus15">-15 秒</button>
+                <button class="btn btn-secondary btn-sm" id="btnTimerPlus15">+15 秒</button>
+                <button class="btn btn-secondary btn-sm" id="btnTimerPlus30">+30 秒</button>
+              </div>`
+            : `<div style="height:36px;"></div>`
+        }
+
+        <div class="countdown-ctrl-row">
+          ${
+            isRinging
+              ? `<button class="timer-stop-fab" id="btnTimerStopSquare" aria-label="停止響鈴">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
+                    <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+                  </svg>
+                </button>`
+              : `
+                <button class="btn btn-secondary" id="btnTimerStopReset" style="border-radius:999px;padding:12px 20px;">重置</button>
+                <button class="timer-play-fab" id="btnTimerTogglePlay" aria-label="播放或暫停">
+                  ${
+                    snap.status === 'running'
+                      ? `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/></svg>`
+                      : `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>`
+                  }
+                </button>
+                <button class="btn btn-secondary" id="btnBackToPicker" style="border-radius:999px;padding:12px 20px;">捷徑</button>
+              `
+          }
+        </div>
+      </div>
+    `;
+
+    bindTimerTopTabs();
+    if (isRinging) {
+      document.getElementById('btnTimerStopSquare').addEventListener('click', () => {
+        timer.stop();
+        ui.timerSubTab = 'picker';
+        renderMain();
+        showToast('已停止響鈴');
+      });
+    } else {
+      document.getElementById('btnTimerMinus15').addEventListener('click', () => timer.adjust(-15));
+      document.getElementById('btnTimerPlus15').addEventListener('click', () => timer.adjust(15));
+      document.getElementById('btnTimerPlus30').addEventListener('click', () => timer.adjust(30));
+      document.getElementById('btnTimerStopReset').addEventListener('click', () => {
+        timer.stop();
+        ui.timerSubTab = 'picker';
+        renderMain();
+      });
+      document.getElementById('btnBackToPicker').addEventListener('click', () => {
+        ui.timerSubTab = 'picker';
+        renderMain();
+      });
+      document.getElementById('btnTimerTogglePlay').addEventListener('click', () => {
+        if (snap.status === 'running') timer.pause();
+        else if (snap.status === 'paused') timer.resume();
+        else {
+          timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+          timer.start(ui.pickerSec, '計時', '');
+        }
+        renderMain();
+      });
+    }
+    return;
+  }
+
+  // PICKER + PRESETS (with Drag-to-Reorder!)
+  const hh = Math.floor(ui.pickerSec / 3600);
+  const mm = Math.floor((ui.pickerSec % 3600) / 60);
+  const ss = ui.pickerSec % 60;
+  const wrapNum = (val, mod) => String((val + mod) % mod).padStart(2, '0');
+
+  const presetsHtml = state.timerPresets
+    .map(
+      (p, idx) => `
+      <div class="preset-card ${ui.selectedPresetId === p.id ? 'selected' : ''}" data-preset-id="${p.id}" data-drag-idx="${idx}">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="drag-handle" title="按住拖動排序">⋮⋮</span>
+          <div class="preset-label">${escapeHtml(p.label)}</div>
+        </div>
+        <div class="preset-right">
+          <span class="preset-time tabular">${formatHMS(p.seconds)}</span>
+          <button class="mini-icon-btn" data-preset-edit="${p.id}" title="編輯">⋯</button>
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  mainView.innerHTML = `
+    ${topTabsHtml}
+
+    <div class="wheel-picker-wrap tabular" id="wheelPicker">
+      <div class="wheel-col" data-unit="h">
+        <div class="wheel-neighbor" data-step="-3600">${wrapNum(hh - 1, 100)}</div>
+        <div class="wheel-current">${String(hh).padStart(2, '0')}</div>
+        <div class="wheel-neighbor" data-step="3600">${wrapNum(hh + 1, 100)}</div>
+      </div>
+      <div class="wheel-colon">:</div>
+      <div class="wheel-col" data-unit="m">
+        <div class="wheel-neighbor" data-step="-60">${wrapNum(mm - 1, 60)}</div>
+        <div class="wheel-current">${String(mm).padStart(2, '0')}</div>
+        <div class="wheel-neighbor" data-step="60">${wrapNum(mm + 1, 60)}</div>
+      </div>
+      <div class="wheel-colon">:</div>
+      <div class="wheel-col" data-unit="s">
+        <div class="wheel-neighbor" data-step="-15">${wrapNum(ss - 15, 60)}</div>
+        <div class="wheel-current">${String(ss).padStart(2, '0')}</div>
+        <div class="wheel-neighbor" data-step="15">${wrapNum(ss + 15, 60)}</div>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <span class="section-title" style="font-size:15px;color:#E4E4EA;">計時器捷徑</span>
+      <button class="icon-btn" id="btnAddTimerPreset" style="font-size:24px;" aria-label="新增計時捷徑">＋</button>
+    </div>
+
+    <div id="presetListWrap">${presetsHtml}</div>
+
+    <div class="timer-fab-wrap">
+      <button class="timer-play-fab" id="btnStartPickerTimer" aria-label="開始計時">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
+          <path d="M8 5.5v13l11-6.5z"/>
+        </svg>
+      </button>
+    </div>
+  `;
+
+  bindTimerTopTabs();
+
+  const wheelEl = document.getElementById('wheelPicker');
+  wheelEl.querySelectorAll('.wheel-neighbor').forEach((n) => {
+    n.addEventListener('click', () => {
+      const delta = Number(n.dataset.step);
+      ui.pickerSec = Math.max(5, Math.min(99 * 3600, ui.pickerSec + delta));
+      ui.selectedPresetId = null;
+      renderMain();
+    });
+  });
+
+  wheelEl.querySelectorAll('.wheel-col').forEach((col) => {
+    col.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const unit = col.dataset.unit;
+        const step = unit === 'h' ? 3600 : unit === 'm' ? 60 : 5;
+        const dir = e.deltaY > 0 ? 1 : -1;
+        ui.pickerSec = Math.max(5, Math.min(99 * 3600, ui.pickerSec + dir * step));
+        ui.selectedPresetId = null;
+        renderMain();
+      },
+      { passive: false }
+    );
+  });
+
+  const presetListWrap = document.getElementById('presetListWrap');
+  attachDragReorder(presetListWrap, {
+    itemSelector: '.preset-card[data-drag-idx]',
+    onReorder(fromIdx, toIdx) {
+      if (reorderArray(state.timerPresets, fromIdx, toIdx)) {
+        saveState();
+        renderMain();
+      }
+    },
+  });
+
+  presetListWrap.addEventListener('click', (e) => {
+    const editBtn = e.target.closest('[data-preset-edit]');
+    if (editBtn) {
+      e.stopPropagation();
+      const preset = state.timerPresets.find((p) => p.id === editBtn.dataset.presetEdit);
+      if (preset) openTimerPresetSheet(preset);
+      return;
+    }
+    if (e.target.closest('.drag-handle')) return;
+    const card = e.target.closest('.preset-card');
+    if (!card) return;
+    const preset = state.timerPresets.find((p) => p.id === card.dataset.presetId);
+    if (!preset) return;
+    ui.selectedPresetId = preset.id;
+    ui.pickerSec = preset.seconds;
+    renderMain();
+  });
+
+  document.getElementById('btnAddTimerPreset').addEventListener('click', () => openTimerPresetSheet(null));
+
+  document.getElementById('btnStartPickerTimer').addEventListener('click', () => {
+    const p = state.timerPresets.find((x) => x.id === ui.selectedPresetId);
+    startRestTimer(ui.pickerSec, p ? p.label : '計時', p ? p.label : '');
+    renderMain();
+  });
+}
+
+function bindTimerTopTabs() {
+  mainView.querySelectorAll('[data-tmode]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.timerSubTab = b.dataset.tmode;
+      renderMain();
+    });
+  });
+}
+
+function openTimerPresetSheet(preset) {
+  const isNew = !preset;
+  const totalSec = preset ? preset.seconds : ui.pickerSec;
+  const initMin = Math.floor(totalSec / 60);
+  const initSec = totalSec % 60;
+
+  openSheet(
+    isNew ? '新增捷徑' : '編輯捷徑',
+    `
+      <div class="field-group">
+        <label class="field-label">名稱</label>
+        <input type="text" id="tpLabel" value="${escapeHtml(preset ? preset.label : '計時')}" />
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">分</label>
+          <input type="number" id="tpMin" min="0" max="99" value="${initMin}" />
+        </div>
+        <div>
+          <label class="field-label">秒</label>
+          <input type="number" id="tpSec" min="0" max="59" value="${initSec}" />
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveTp">儲存</button>
+        ${!isNew ? `<button class="btn btn-danger" id="btnDelTp">刪除</button>` : ''}
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btnSaveTp').addEventListener('click', () => {
+        const label = body.querySelector('#tpLabel').value.trim() || '計時';
+        const sec = Math.max(
+          5,
+          (Number(body.querySelector('#tpMin').value) || 0) * 60 +
+            (Number(body.querySelector('#tpSec').value) || 0)
+        );
+        if (isNew) {
+          const item = { id: `tp_${Date.now()}`, label, seconds: sec };
+          state.timerPresets.push(item);
+          ui.selectedPresetId = item.id;
+          ui.pickerSec = sec;
+        } else {
+          preset.label = label;
+          preset.seconds = sec;
+          ui.pickerSec = sec;
+        }
+        saveState();
+        closeSheet();
+        renderMain();
+      });
+
+      const delBtn = body.querySelector('#btnDelTp');
+      if (delBtn) {
+        delBtn.addEventListener('click', () => {
+          state.timerPresets = state.timerPresets.filter((x) => x.id !== preset.id);
+          saveState();
+          closeSheet();
+          renderMain();
+        });
+      }
+    }
+  );
+}
+
+// ==================== SIDEBAR MODULE: PAY (Dynamic Items + Full Past Editing) ====================
+function getPayEntrySum(entry) {
+  const meals = (Number(entry.breakfast) || 0) + (Number(entry.lunch) || 0) + (Number(entry.dinner) || 0);
+  const extras = (entry.items || []).reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
+  return { meals, extras, total: meals + extras };
+}
+
+function renderPayModule() {
+  const draft = ui.payDraft;
+  const totalAll = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).total, 0);
+  const totalFood = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).meals, 0);
+  const totalExtra = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).extras, 0);
+  const payTabName = getMonthlyTabName(draft.date, 'PAY', state.settings.tabNamingFormat !== 'MMM');
+
+  const sortedEntries = [...state.payEntries].sort((a, b) => (a.date < b.date ? 1 : -1));
+
+  const dynamicRowsHtml = (draft.items || [])
+    .map(
+      (it, idx) => `
+      <div class="pay-item-row" data-pidx="${idx}">
+        <select data-pfield="type">
+          <option value="購物" ${it.type === '購物' ? 'selected' : ''}>購物</option>
+          <option value="繳費" ${it.type === '繳費' ? 'selected' : ''}>繳費</option>
+          <option value="其他" ${it.type === '其他' ? 'selected' : ''}>其他</option>
+        </select>
+        <input type="number" class="tabular" data-pfield="amount" placeholder="金額" value="${it.amount || ''}" />
+        <input type="text" data-pfield="note" placeholder="備註" value="${escapeHtml(it.note || '')}" />
+        <button class="mini-icon-btn" data-pdel="${idx}" title="刪除">✕</button>
+      </div>
+    `
+    )
+    .join('');
+
+  mainView.innerHTML = `
+    <div class="stats-strip tabular">
+      <div class="stat-box">
+        <div class="stat-num accent">$${totalAll.toLocaleString()}</div>
+        <div class="stat-label">總花費</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num">$${totalFood.toLocaleString()}</div>
+        <div class="stat-label">餐飲</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-num">$${totalExtra.toLocaleString()}</div>
+        <div class="stat-label">購物 / 繳費</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong>${draft.editingId ? `編輯 ${draft.date}` : '記帳'}</strong>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="badge badge-cycle">${escapeHtml(payTabName)}</span>
+          ${draft.editingId ? `<button class="btn btn-sm btn-secondary" id="btnCancelPayEdit">新增模式</button>` : ''}
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label">日期</label>
+        <input type="date" id="payDateInp" value="${draft.date}" />
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
+        <div><label class="field-label">早餐</label><input type="number" id="payB" placeholder="0" value="${draft.breakfast}" /></div>
+        <div><label class="field-label">午餐</label><input type="number" id="payL" placeholder="0" value="${draft.lunch}" /></div>
+        <div><label class="field-label">晚餐</label><input type="number" id="payD" placeholder="0" value="${draft.dinner}" /></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
+        <span class="field-label" style="margin:0;">消費項目（購物 / 繳費 / 其他）</span>
+        <button class="btn btn-sm btn-secondary" id="btnAddPayItem">＋ 新增項目</button>
+      </div>
+      <div id="payItemsWrap">${dynamicRowsHtml || '<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">無額外項目，點右上方新增</div>'}</div>
+
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${draft.editingId ? '更新紀錄' : '儲存'}</button>
+        <button class="btn btn-secondary" id="btnSyncPay">☁️ 同步</button>
+      </div>
+    </div>
+
+    <div class="section-header"><span class="section-title">歷史紀錄（點擊編輯）</span></div>
+    ${sortedEntries
+      .map((p) => {
+        const { total } = getPayEntrySum(p);
+        const parts = [
+          p.breakfast ? `早$${p.breakfast}` : '',
+          p.lunch ? `午$${p.lunch}` : '',
+          p.dinner ? `晚$${p.dinner}` : '',
+          ...(p.items || []).map(
+            (it) => `${it.type}$${it.amount}${it.note ? `(${it.note})` : ''}`
+          ),
+        ].filter(Boolean);
+
+        return `
+        <div class="card card-compact" data-pay-card="${p.id}" style="cursor:pointer;${draft.editingId === p.id ? 'border-color:var(--accent);' : ''}">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong class="tabular">${p.date}</strong>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong class="tabular" style="color:var(--accent);">$${total.toLocaleString()}</strong>
+              <button class="mini-icon-btn" data-pay-edit="${p.id}" title="編輯">✎</button>
+              <button class="mini-icon-btn" data-pay-del="${p.id}" title="刪除">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-dim);margin-top:4px;">
+            ${escapeHtml(parts.join(' · ') || '—')}
+          </div>
+        </div>
+      `;
+      })
+      .join('')}
+  `;
+
+  bindPayEvents();
+}
+
+function loadPayEntryIntoDraft(entry) {
+  ui.payDraft = {
+    editingId: entry.id,
+    date: entry.date,
+    breakfast: entry.breakfast || '',
+    lunch: entry.lunch || '',
+    dinner: entry.dinner || '',
+    items: clone(entry.items || []),
+  };
+  mainView.scrollTop = 0;
+  renderMain();
+}
+
+function bindPayEvents() {
+  const draft = ui.payDraft;
+
+  const cancelBtn = document.getElementById('btnCancelPayEdit');
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => {
+      ui.payDraft = createEmptyPayDraft(todayISO());
+      renderMain();
+    });
+  }
+
+  document.getElementById('payDateInp').addEventListener('change', (e) => {
+    const newDate = e.target.value;
+    const existing = state.payEntries.find((p) => p.date === newDate);
+    if (existing && existing.id !== draft.editingId) {
+      loadPayEntryIntoDraft(existing);
+      showToast(`已載入 ${newDate} 紀錄`);
+      return;
+    }
+    draft.date = newDate;
+    renderMain();
+  });
+
+  document.getElementById('payB').addEventListener('input', (e) => (draft.breakfast = e.target.value));
+  document.getElementById('payL').addEventListener('input', (e) => (draft.lunch = e.target.value));
+  document.getElementById('payD').addEventListener('input', (e) => (draft.dinner = e.target.value));
+
+  document.getElementById('btnAddPayItem').addEventListener('click', () => {
+    draft.items.push({ type: '購物', amount: '', note: '' });
+    renderMain();
+  });
+
+  const itemsWrap = document.getElementById('payItemsWrap');
+  itemsWrap.addEventListener('input', (e) => {
+    const row = e.target.closest('.pay-item-row');
+    if (!row) return;
+    const idx = Number(row.dataset.pidx);
+    const field = e.target.dataset.pfield;
+    draft.items[idx][field] = field === 'amount' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value;
+  });
+  itemsWrap.addEventListener('change', (e) => {
+    const row = e.target.closest('.pay-item-row');
+    if (!row) return;
+    const idx = Number(row.dataset.pidx);
+    const field = e.target.dataset.pfield;
+    if (field === 'type') draft.items[idx].type = e.target.value;
+  });
+  itemsWrap.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-pdel]');
+    if (!delBtn) return;
+    draft.items.splice(Number(delBtn.dataset.pdel), 1);
+    renderMain();
+  });
+
+  function savePayDraft() {
+    const cleanedItems = (draft.items || [])
+      .filter((it) => Number(it.amount) > 0 || (it.note && it.note.trim() !== ''))
+      .map((it) => ({
+        type: it.type || '購物',
+        amount: Number(it.amount) || 0,
+        note: (it.note || '').trim(),
+      }));
+
+    const record = {
+      id: draft.editingId || `pay_${draft.date}_${Date.now()}`,
+      date: draft.date,
+      breakfast: Number(draft.breakfast) || 0,
+      lunch: Number(draft.lunch) || 0,
+      dinner: Number(draft.dinner) || 0,
+      items: cleanedItems,
+    };
+
+    const idx = state.payEntries.findIndex(
+      (p) => (draft.editingId && p.id === draft.editingId) || p.date === record.date
+    );
+    if (idx >= 0) {
+      record.id = state.payEntries[idx].id;
+      state.payEntries[idx] = record;
+    } else {
+      state.payEntries.unshift(record);
+    }
+    saveState();
+    ui.payDraft = createEmptyPayDraft(todayISO());
+    return record;
+  }
+
+  document.getElementById('btnSavePay').addEventListener('click', () => {
+    const rec = savePayDraft();
+    renderMain();
+    showToast(`已儲存 ${rec.date}`);
+  });
+
+  document.getElementById('btnSyncPay').addEventListener('click', async () => {
+    const rec = savePayDraft();
+    renderMain();
+    try {
+      const res = await syncPayToGAS(state.settings.gasWebAppUrl, rec, state.settings);
+      showToast(`已同步至 ${res.targetTab}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  mainView.querySelectorAll('[data-pay-card]').forEach((card) => {
+    card.addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-pay-del]');
+      if (delBtn) {
+        e.stopPropagation();
+        const target = state.payEntries.find((p) => p.id === delBtn.dataset.payDel);
+        if (!target) return;
+        openConfirmSheet('刪除消費紀錄', `確定刪除 ${target.date} 的紀錄？`, '確定刪除', () => {
+          state.payEntries = state.payEntries.filter((p) => p.id !== target.id);
+          if (ui.payDraft.editingId === target.id) ui.payDraft = createEmptyPayDraft(todayISO());
+          saveState();
+          renderMain();
+        });
+        return;
+      }
+      const entry = state.payEntries.find((p) => p.id === card.dataset.payCard);
+      if (entry) loadPayEntryIntoDraft(entry);
+    });
+  });
+}
+
+// ==================== SIDE DRAWER ====================
+function renderDrawer() {
+  const s = state.settings;
+  const minProt = (s.bodyWeight * 1.6).toFixed(1);
+  const recProt = (s.bodyWeight * 2.0).toFixed(1);
+  const sampleTab = getMonthlyTabName(state.activeDraft.date, 'FIT', s.tabNamingFormat !== 'MMM');
+
+  drawerBody.innerHTML = `
+    <button class="drawer-nav-btn ${ui.activeModule === 'fit' ? 'active' : ''}" id="drModFit">
+      <span>🏋️ FIT 訓練</span>
+    </button>
+    <button class="drawer-nav-btn ${ui.activeModule === 'pay' ? 'active' : ''}" id="drModPay">
+      <span>💰 PAY 記帳</span>
+    </button>
+
+    <div class="card card-compact" style="margin-top:12px;">
+      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">☁️ 試算表同步 (${escapeHtml(sampleTab)})</div>
+      <div class="field-group">
+        <label class="field-label">分頁格式</label>
+        <select id="drTabFmt">
+          <option value="YYMMM" ${s.tabNamingFormat === 'YYMMM' ? 'selected' : ''}>27JAN FIT（含年份）</option>
+          <option value="MMM" ${s.tabNamingFormat === 'MMM' ? 'selected' : ''}>DEC FIT（僅月份）</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Apps Script URL</label>
+        <input type="url" id="drGasUrl" placeholder=".../exec" value="${escapeHtml(s.gasWebAppUrl || '')}" />
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-primary" style="flex:1;" id="drSaveSync">儲存</button>
+        <button class="btn btn-sm btn-secondary" id="drExportJson">備份</button>
+      </div>
+    </div>
+
+    <div class="card card-compact">
+      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">📏 身體數據</div>
+      <div class="field-row">
+        <div><label class="field-label">體重 (kg)</label><input type="number" step="0.1" id="drBw" value="${s.bodyWeight}" /></div>
+        <div><label class="field-label">腰圍 (cm)</label><input type="number" step="0.1" id="drWaist" value="${s.waistCm}" /></div>
+      </div>
+      <div style="font-size:12px;color:#A5B6FF;background:var(--accent-soft);padding:7px 10px;border-radius:10px;" class="tabular">
+        蛋白質：${minProt}g ~ ${recProt}g / 日
+      </div>
+    </div>
+
+    <div class="card card-compact">
+      <div class="switch-row">
+        <span>槓片步進</span>
+        <select id="drPlate" style="width:auto;padding:5px 8px;font-size:12px;">
+          <option value="2.5" ${s.plateStep === 2.5 ? 'selected' : ''}>2.5 kg</option>
+          <option value="1.25" ${s.plateStep === 1.25 ? 'selected' : ''}>1.25 kg</option>
+        </select>
+      </div>
+      <label class="switch-row" style="cursor:pointer;">
+        <span>打勾自動計時</span>
+        <input type="checkbox" id="drAutoRest" ${s.autoStartRestOnCheck ? 'checked' : ''} style="width:18px;height:18px;" />
+      </label>
+      <label class="switch-row" style="cursor:pointer;">
+        <span>持續響鈴與震動</span>
+        <input type="checkbox" id="drSound" ${s.enableSound ? 'checked' : ''} style="width:18px;height:18px;" />
+      </label>
+    </div>
+
+    <button class="btn btn-danger btn-sm btn-block" id="drResetAll">↺ 重置初始資料</button>
+  `;
+
+  document.getElementById('drModFit').addEventListener('click', () => {
+    ui.activeModule = 'fit';
+    closeDrawer();
+    renderAll();
+  });
+  document.getElementById('drModPay').addEventListener('click', () => {
+    ui.activeModule = 'pay';
+    closeDrawer();
+    renderAll();
+  });
+
+  document.getElementById('drSaveSync').addEventListener('click', () => {
+    state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
+    state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
+    state.settings.bodyWeight = Number(document.getElementById('drBw').value) || 57.5;
+    state.settings.waistCm = Number(document.getElementById('drWaist').value) || 72.0;
+    saveState();
+    renderDrawer();
+    renderTopBar();
+    showToast('已儲存');
+  });
+
+  document.getElementById('drPlate').addEventListener('change', (e) => {
+    state.settings.plateStep = Number(e.target.value) || 2.5;
+    saveState();
+    renderMain();
+  });
+  document.getElementById('drAutoRest').addEventListener('change', (e) => {
+    state.settings.autoStartRestOnCheck = e.target.checked;
+    saveState();
+  });
+  document.getElementById('drSound').addEventListener('change', (e) => {
+    state.settings.enableSound = e.target.checked;
+    state.settings.enableVibrate = e.target.checked;
+    timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+    saveState();
+  });
+
+  document.getElementById('drExportJson').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `syncfit-backup-${todayISO()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById('drResetAll').addEventListener('click', () => {
+    openConfirmSheet('重置資料', '確定重置回初始預設資料？', '確定重置', () => {
+      localStorage.removeItem(STORAGE_KEY);
+      state = loadState();
+      state.activeDraft = createDraftForDay('PUSH A', todayISO(), state.settings.currentWeek);
+      ui.payDraft = createEmptyPayDraft(todayISO());
+      saveState();
+      closeDrawer();
+      renderAll();
+      showToast('已重置');
+    });
+  });
+}
+
+// ==================== PWA SERVICE WORKER & INIT ====================
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+renderAll();

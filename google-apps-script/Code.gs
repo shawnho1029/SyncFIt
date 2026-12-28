@@ -1,0 +1,176 @@
+/**
+ * SyncFit × Synchronous Training Status — Google Apps Script Sync Endpoint
+ *
+ * 支援：
+ * - 自動檢查當月分頁（27JAN FIT / 27NOV FIT / 27JAN PAY），不存在即複製對應 TEMPLATE 並移至最左
+ * - FIT 訓練紀錄對齊 DEC FIT 欄位寫入（週次 / 日期 / 訓練日 / 項目 / 1~8組）
+ * - PAY 記帳支援動態多個「購物 / 繳費 / 其他」項目與備註，對齊 DEC PAY 雙列（金額 / 備註）寫入
+ */
+
+function doPost(e) {
+  try {
+    var raw = e.postData && e.postData.contents ? e.postData.contents : '{}';
+    var payload = JSON.parse(raw);
+    var ss = payload.spreadsheetId
+      ? SpreadsheetApp.openById(payload.spreadsheetId)
+      : SpreadsheetApp.getActiveSpreadsheet();
+
+    if (payload.action === 'syncWorkout') {
+      return jsonResponse({ ok: true, result: handleSyncWorkout(ss, payload) });
+    }
+
+    if (payload.action === 'syncPay') {
+      return jsonResponse({ ok: true, result: handleSyncPay(ss, payload) });
+    }
+
+    return jsonResponse({ error: 'Unknown action: ' + payload.action });
+  } catch (err) {
+    return jsonResponse({ error: String(err) });
+  }
+}
+
+function doGet() {
+  return jsonResponse({ ok: true, service: 'SyncFit Google Sheets Bridge' });
+}
+
+function ensureMonthlySheet(ss, targetTabName, templateTabName) {
+  var sheet = ss.getSheetByName(targetTabName);
+  if (sheet) return sheet;
+
+  var tpl = ss.getSheetByName(templateTabName);
+  if (tpl) {
+    sheet = tpl.copyTo(ss).setName(targetTabName);
+    ss.setActiveSheet(sheet);
+    ss.moveActiveSheet(1);
+    return sheet;
+  }
+
+  return ss.insertSheet(targetTabName, 0);
+}
+
+function handleSyncWorkout(ss, payload) {
+  var targetTab = payload.targetTab || 'NEW FIT';
+  var templateTab = payload.templateTab || 'FIT TEMPLATE';
+  var sheet = ensureMonthlySheet(ss, targetTab, templateTab);
+
+  var rows = (payload.session && payload.session.rows) || [];
+  if (!rows.length) {
+    return { tab: targetTab, rowsWritten: 0 };
+  }
+
+  var startSearchRow = 20;
+  var maxRow = Math.max(sheet.getLastRow(), startSearchRow);
+  var checkRange = sheet.getRange(startSearchRow, 1, maxRow - startSearchRow + 1, 12).getValues();
+  var lastUsedOffset = -1;
+
+  for (var i = 0; i < checkRange.length; i++) {
+    var r = checkRange[i];
+    var hasMeta =
+      String(r[0] || '').trim() !== '' ||
+      String(r[1] || '').trim() !== '' ||
+      String(r[2] || '').trim() !== '';
+    var hasSets = false;
+    for (var c = 4; c < 12; c++) {
+      if (String(r[c] || '').trim() !== '') {
+        hasSets = true;
+        break;
+      }
+    }
+    if (hasMeta || hasSets) lastUsedOffset = i;
+  }
+
+  var writeStartRow = startSearchRow + lastUsedOffset + 1;
+  sheet.getRange(writeStartRow, 1, rows.length, 12).setValues(rows);
+
+  return { tab: targetTab, startRow: writeStartRow, rowsWritten: rows.length };
+}
+
+function handleSyncPay(ss, payload) {
+  var targetTab = payload.targetTab || 'NEW PAY';
+  var templateTab = payload.templateTab || 'PAY TEMPLATE';
+  var sheet = ensureMonthlySheet(ss, targetTab, templateTab);
+
+  var entry = payload.entry || {};
+  var dateFormatted = String(entry.date || '').replace(/-/g, '/');
+  var items = entry.items || [];
+
+  var shops = [];
+  var bills = [];
+  var others = [];
+  for (var k = 0; k < items.length; k++) {
+    var it = items[k];
+    if (it.type === '購物') shops.push(it);
+    else if (it.type === '繳費') bills.push(it);
+    else others.push(it);
+  }
+
+  // Merge overflow items into slot 3 / 其他 cleanly so nothing is lost
+  function slotAmount(list, idx, mergeRest) {
+    if (idx >= list.length) return '';
+    if (!mergeRest) return list[idx].amount || '';
+    var sum = 0;
+    for (var j = idx; j < list.length; j++) sum += Number(list[j].amount) || 0;
+    return sum || '';
+  }
+  function slotNote(list, idx, mergeRest) {
+    if (idx >= list.length) return '';
+    if (!mergeRest) return list[idx].note || '';
+    var parts = [];
+    for (var j = idx; j < list.length; j++) {
+      if (list[j].note) parts.push(list[j].note);
+    }
+    return parts.join('、');
+  }
+
+  var startRow = 5;
+  var lastRow = Math.max(sheet.getLastRow(), startRow + 62);
+  var colA = sheet.getRange(startRow, 1, lastRow - startRow + 1, 1).getDisplayValues();
+  var targetRow = -1;
+
+  for (var i = 0; i < colA.length; i += 2) {
+    var val = String(colA[i][0] || '').trim();
+    if (val === dateFormatted || val === '') {
+      targetRow = startRow + i;
+      break;
+    }
+  }
+  if (targetRow === -1) targetRow = lastRow + 1;
+
+  // Columns A..L: 日期 | 項目 | 早餐 | 午餐 | 晚餐 | 購物1 | 購物2 | 購物3 | 繳費1 | 繳費2 | 繳費3 | 其他
+  sheet.getRange(targetRow, 1, 1, 12).setValues([[
+    dateFormatted,
+    '金額',
+    entry.breakfast || '',
+    entry.lunch || '',
+    entry.dinner || '',
+    slotAmount(shops, 0, false),
+    slotAmount(shops, 1, false),
+    slotAmount(shops, 2, true),
+    slotAmount(bills, 0, false),
+    slotAmount(bills, 1, false),
+    slotAmount(bills, 2, true),
+    slotAmount(others, 0, true),
+  ]]);
+
+  sheet.getRange(targetRow + 1, 2, 1, 11).setValues([[
+    '備註',
+    '',
+    '',
+    '',
+    slotNote(shops, 0, false),
+    slotNote(shops, 1, false),
+    slotNote(shops, 2, true),
+    slotNote(bills, 0, false),
+    slotNote(bills, 1, false),
+    slotNote(bills, 2, true),
+    slotNote(others, 0, true),
+  ]]);
+
+  return { tab: targetTab, row: targetRow };
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}

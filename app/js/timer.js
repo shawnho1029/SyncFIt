@@ -1,0 +1,237 @@
+/**
+ * Rest & Standalone Timer Engine
+ * - Timestamp-based countdown (drift-free)
+ * - Screen Wake Lock API while running or ringing
+ * - Continuous looping alarm chime + vibration on finish until user taps Square Stop (■)
+ *   (Note: In browser/PWA, Web Audio plays via Android's Media volume stream)
+ */
+
+export class TimerEngine {
+  constructor(onTick, onAlarmStart) {
+    this.onTick = onTick;
+    this.onAlarmStart = onAlarmStart;
+    this.totalSec = 60;
+    this.remainingSec = 60;
+    this.status = 'idle'; // 'idle' | 'running' | 'paused' | 'ringing'
+    this.endTimeMs = null;
+    this.label = '計時';
+    this.contextText = '';
+    this._tickInterval = null;
+    this._alarmInterval = null;
+    this._wakeLock = null;
+    this._audioCtx = null;
+    this._soundEnabled = true;
+    this._vibrateEnabled = true;
+  }
+
+  setAlarmOptions(enableSound, enableVibrate) {
+    this._soundEnabled = enableSound;
+    this._vibrateEnabled = enableVibrate;
+  }
+
+  _ensureAudio() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !this._audioCtx) {
+        this._audioCtx = new AC();
+      }
+      if (this._audioCtx && this._audioCtx.state === 'suspended') {
+        this._audioCtx.resume();
+      }
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  async _acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !this._wakeLock) {
+        this._wakeLock = await navigator.wakeLock.request('screen');
+        this._wakeLock.addEventListener('release', () => {
+          this._wakeLock = null;
+        });
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  _releaseWakeLock() {
+    try {
+      if (this._wakeLock) {
+        this._wakeLock.release();
+        this._wakeLock = null;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  _playSingleAlarmBurst() {
+    if (this._vibrateEnabled && navigator.vibrate) {
+      navigator.vibrate([300, 120, 300]);
+    }
+    if (!this._soundEnabled) return;
+    try {
+      this._ensureAudio();
+      if (!this._audioCtx) return;
+      const now = this._audioCtx.currentTime;
+      const notes = [880, 1046.5, 880, 1046.5];
+      notes.forEach((freq, idx) => {
+        const start = now + idx * 0.16;
+        const osc = this._audioCtx.createOscillator();
+        const gain = this._audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.32, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.13);
+        osc.connect(gain);
+        gain.connect(this._audioCtx.destination);
+        osc.start(start);
+        osc.stop(start + 0.14);
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  _startAlarmLoop() {
+    this._stopAlarmLoop();
+    this._playSingleAlarmBurst();
+    this._alarmInterval = setInterval(() => {
+      if (this.status !== 'ringing') {
+        this._stopAlarmLoop();
+        return;
+      }
+      this._playSingleAlarmBurst();
+    }, 1150);
+  }
+
+  _stopAlarmLoop() {
+    if (this._alarmInterval) {
+      clearInterval(this._alarmInterval);
+      this._alarmInterval = null;
+    }
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(0);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  start(seconds, label = '計時', contextText = '') {
+    this._stopAlarmLoop();
+    const sec = Math.max(1, Math.round(Number(seconds) || 60));
+    this._ensureAudio();
+    this.totalSec = sec;
+    this.remainingSec = sec;
+    this.label = label;
+    this.contextText = contextText;
+    this.status = 'running';
+    this.endTimeMs = Date.now() + sec * 1000;
+    this._acquireWakeLock();
+    this._loop();
+    this.onTick(this.getSnapshot());
+  }
+
+  pause() {
+    if (this.status !== 'running') return;
+    this.remainingSec = Math.max(0, Math.ceil((this.endTimeMs - Date.now()) / 1000));
+    this.status = 'paused';
+    this.endTimeMs = null;
+    this._stopLoop();
+    this._releaseWakeLock();
+    this.onTick(this.getSnapshot());
+  }
+
+  resume() {
+    if (this.status !== 'paused' || this.remainingSec <= 0) return;
+    this._ensureAudio();
+    this.status = 'running';
+    this.endTimeMs = Date.now() + this.remainingSec * 1000;
+    this._acquireWakeLock();
+    this._loop();
+    this.onTick(this.getSnapshot());
+  }
+
+  adjust(deltaSec) {
+    if (this.status === 'idle' || this.status === 'ringing') return;
+    if (this.status === 'running') {
+      const nextRemaining = Math.max(1, Math.ceil((this.endTimeMs - Date.now()) / 1000) + deltaSec);
+      this.endTimeMs = Date.now() + nextRemaining * 1000;
+      this.remainingSec = nextRemaining;
+      this.totalSec = Math.max(this.totalSec, nextRemaining);
+    } else if (this.status === 'paused') {
+      this.remainingSec = Math.max(1, this.remainingSec + deltaSec);
+      this.totalSec = Math.max(this.totalSec, this.remainingSec);
+    }
+    this.onTick(this.getSnapshot());
+  }
+
+  stop() {
+    this._stopLoop();
+    this._stopAlarmLoop();
+    this._releaseWakeLock();
+    this.status = 'idle';
+    this.endTimeMs = null;
+    this.onTick(this.getSnapshot());
+  }
+
+  _stopLoop() {
+    if (this._tickInterval) {
+      clearInterval(this._tickInterval);
+      this._tickInterval = null;
+    }
+  }
+
+  _loop() {
+    this._stopLoop();
+    this._tickInterval = setInterval(() => {
+      if (this.status !== 'running' || !this.endTimeMs) return;
+      const msLeft = this.endTimeMs - Date.now();
+      if (msLeft <= 0) {
+        this.remainingSec = 0;
+        this.status = 'ringing';
+        this.endTimeMs = null;
+        this._stopLoop();
+        this._startAlarmLoop();
+        const snap = this.getSnapshot();
+        this.onTick(snap);
+        if (this.onAlarmStart) this.onAlarmStart(snap);
+      } else {
+        this.remainingSec = Math.ceil(msLeft / 1000);
+        this.onTick(this.getSnapshot());
+      }
+    }, 200);
+  }
+
+  getSnapshot() {
+    const progress = this.totalSec > 0 ? Math.max(0, Math.min(1, this.remainingSec / this.totalSec)) : 0;
+    return {
+      status: this.status,
+      totalSec: this.totalSec,
+      remainingSec: this.remainingSec,
+      progress,
+      label: this.label,
+      contextText: this.contextText,
+    };
+  }
+}
+
+export function formatHMS(totalSec) {
+  const s = Math.max(0, Math.round(Number(totalSec) || 0));
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+export function formatShortMS(totalSec) {
+  const s = Math.max(0, Math.round(Number(totalSec) || 0));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}:${String(ss).padStart(2, '0')}`;
+}

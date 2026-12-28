@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>SyncFit · 力量訓練與組間計時</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Top App Header -->
+    <header class="top-bar" id="topBar">
+      <button class="icon-btn" id="btnOpenDrawer" aria-label="開啟側欄">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7"></line>
+          <line x1="4" y1="12" x2="20" y2="12"></line>
+          <line x1="4" y1="17" x2="20" y2="17"></line>
+        </svg>
+      </button>
+      <div class="top-bar-title" id="topBarTitle">SyncFit</div>
+      <div class="top-bar-actions" id="topBarActions"></div>
+    </header>
+
+    <!-- Main Scrollable Viewport -->
+    <main class="main-view" id="mainView"></main>
+
+    <!-- Floating Mini Rest Timer Pill (visible on non-timer tabs while active) -->
+    <div class="mini-timer-bar hidden" id="miniTimerBar">
+      <div class="mini-timer-left" id="miniTimerClickOpen">
+        <span class="mini-timer-dot"></span>
+        <div>
+          <div class="mini-timer-time" id="miniTimerTime">00:00</div>
+          <div class="mini-timer-ctx" id="miniTimerCtx">組間休息中</div>
+        </div>
+      </div>
+      <div class="mini-timer-controls" id="miniTimerControls">
+        <button class="mini-pill-btn" id="miniBtnPlus30">+30s</button>
+        <button class="mini-pill-btn mini-pill-danger" id="miniBtnStop">結束</button>
+      </div>
+    </div>
+
+    <!-- Bottom Navigation Bar (Pure Black + Periwinkle Active Accent) -->
+    <nav class="bottom-nav" id="bottomNav">
+      <button class="nav-item active" data-tab="train">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 7v10M18 7v10M3 9v6M21 9v6M6 12h12"/>
+        </svg>
+        <span>訓練</span>
+      </button>
+      <button class="nav-item" data-tab="calendar">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="5" width="18" height="16" rx="3"/>
+          <line x1="3" y1="10" x2="21" y2="10"/>
+          <line x1="8" y1="3" x2="8" y2="7"/>
+          <line x1="16" y1="3" x2="16" y2="7"/>
+        </svg>
+        <span>日曆</span>
+      </button>
+      <button class="nav-item" data-tab="plan">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="16" height="16" rx="3"/>
+          <line x1="8" y1="9" x2="16" y2="9"/>
+          <line x1="8" y1="13" x2="16" y2="13"/>
+          <line x1="8" y1="17" x2="13" y2="17"/>
+        </svg>
+        <span>課表</span>
+      </button>
+      <button class="nav-item" data-tab="library">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 6h16M4 12h16M4 18h10"/>
+          <circle cx="18" cy="18" r="2.5"/>
+        </svg>
+        <span>動作庫</span>
+      </button>
+      <button class="nav-item" data-tab="timer">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 3h12M6 21h12M7 3c0 4.5 5 6.5 5 9s-5 4.5-5 9M17 3c0 4.5-5 6.5-5 9s5 4.5 5 9"/>
+        </svg>
+        <span>計時器</span>
+      </button>
+    </nav>
+
+    <!-- Slide-out Left Side Drawer (FIT / PAY / Google Sheets Sync / Settings) -->
+    <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+    <aside class="side-drawer" id="sideDrawer" aria-hidden="true">
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-brand">SyncFit Hub</div>
+          <div class="drawer-sub">Synchronous Training Status</div>
+        </div>
+        <button class="icon-btn" id="btnCloseDrawer" aria-label="關閉側欄">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+
+    <!-- Reusable Bottom Sheet Modal -->
+    <div class="modal-backdrop hidden" id="modalBackdrop"></div>
+    <div class="bottom-sheet hidden" id="bottomSheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="sheetTitle">標題</h3>
+        <button class="icon-btn" id="btnCloseSheet" aria-label="關閉">✕</button>
+      </div>
+      <div class="sheet-body" id="sheetBody"></div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div class="toast hidden" id="toast"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
