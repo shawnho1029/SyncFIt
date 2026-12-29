@@ -227,10 +227,19 @@ function loadState() {
         }
       }
 
+      const cleanedSessions = Array.isArray(v5.sessions)
+        ? v5.sessions.filter((s) => s && !LEGACY_SEED_SESSION_IDS.has(s.id))
+        : [];
+      const cleanedPay = Array.isArray(v5.payEntries)
+        ? v5.payEntries.filter((p) => p && !LEGACY_SEED_PAY_IDS.has(p.id))
+        : [];
+
       const migrated = normalizeState({
         ...v5,
         libraryPacks: nextLibPacks,
         planPacks: nextPlanPacks,
+        sessions: cleanedSessions,
+        payEntries: cleanedPay,
       });
 
       const draftHasDoneSet = (migrated.activeDraft?.exercises || []).some((ex) =>
@@ -242,6 +251,8 @@ function loadState() {
 
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+        localStorage.removeItem(LEGACY_V5_STORAGE_KEY);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
       } catch {
         // Ignore storage write errors
       }
@@ -275,6 +286,7 @@ function loadState() {
       });
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
       } catch {
         // Ignore storage write errors
       }
@@ -4232,7 +4244,10 @@ function renderDrawer() {
       </label>
     </div>
 
-    <button class="btn btn-danger btn-sm btn-block" id="drResetAll">${ICONS.reset(14)} 重置初始資料</button>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-secondary btn-sm" style="flex:1;" id="drClearLogs">${ICONS.trash(14)} 清空本機紀錄</button>
+      <button class="btn btn-danger btn-sm" style="flex:1;" id="drResetAll">${ICONS.reset(14)} 重置全部</button>
+    </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:var(--text-dim);">
       <span id="drAppVersionText" class="tabular">SyncFit</span>
@@ -4416,9 +4431,32 @@ function renderDrawer() {
     reader.readAsText(file);
   });
 
+  document.getElementById('drClearLogs').addEventListener('click', () => {
+    openConfirmSheet(
+      '清空本機紀錄',
+      '僅清空本機的訓練與記帳紀錄，會保留網址、課表方案與動作庫設定（不影響 Google 試算表）。確定清空？',
+      '確定清空',
+      () => {
+        state.sessions = [];
+        state.payEntries = [];
+        state.activeDraft = createDraftForDay(
+          state.templates[0]?.id || 'Day 1',
+          todayISO(),
+          state.settings.currentWeek
+        );
+        ui.payDraft = createEmptyPayDraft(todayISO());
+        saveState();
+        closeDrawer();
+        renderAll();
+        showToast('已清空本機紀錄');
+      }
+    );
+  });
+
   document.getElementById('drResetAll').addEventListener('click', () => {
     openConfirmSheet('重置資料', '確定重置回初始預設設定並清空紀錄？', '確定重置', () => {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_V5_STORAGE_KEY);
       localStorage.removeItem(LEGACY_STORAGE_KEY);
       state = loadState();
       ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
