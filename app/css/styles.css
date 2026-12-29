@@ -1137,44 +1137,94 @@ input:focus, select:focus, textarea:focus {
 }
 
 .wheel-picker-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 14px 0 22px;
+  gap: 6px;
+  padding: 10px 0 20px;
   user-select: none;
 }
-.wheel-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 78px;
-  gap: 10px;
+.wheel-highlight {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(296px, 88%);
+  height: 54px;
+  border-top: 1px solid rgba(115, 139, 255, 0.28);
+  border-bottom: 1px solid rgba(115, 139, 255, 0.28);
+  background: rgba(115, 139, 255, 0.05);
+  border-radius: 12px;
+  pointer-events: none;
 }
-.wheel-neighbor {
+.wheel-col {
+  height: 162px;
+  width: 78px;
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+  cursor: grab;
+  position: relative;
+  z-index: 1;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.45) 22%,
+    #000 38%,
+    #000 62%,
+    rgba(0, 0, 0, 0.45) 78%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.45) 22%,
+    #000 38%,
+    #000 62%,
+    rgba(0, 0, 0, 0.45) 78%,
+    transparent 100%
+  );
+}
+.wheel-col::-webkit-scrollbar {
+  display: none;
+}
+.wheel-col.dragging {
+  scroll-snap-type: none;
+  cursor: grabbing;
+}
+.wheel-spacer {
+  height: 54px;
+  flex-shrink: 0;
+}
+.wheel-item {
+  height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  scroll-snap-align: center;
   font-size: 24px;
   font-weight: 600;
-  color: #3D3D44;
+  color: #4A4A54;
   cursor: pointer;
-  padding: 4px 12px;
-  border-radius: 10px;
-  transition: color 0.15s;
+  transition: color 0.12s, font-size 0.12s;
 }
-.wheel-neighbor:hover {
-  color: #8E8E98;
-}
-.wheel-current {
-  font-size: 46px;
+.wheel-item.active {
+  font-size: 44px;
   font-weight: 700;
   color: #FFFFFF;
-  line-height: 1.05;
   letter-spacing: 0.02em;
 }
 .wheel-colon {
-  font-size: 40px;
+  font-size: 38px;
   font-weight: 700;
   color: #FFFFFF;
   padding-bottom: 4px;
+  pointer-events: none;
+  z-index: 1;
 }
 
 .preset-card {

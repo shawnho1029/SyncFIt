@@ -24,6 +24,9 @@ import {
   monthSessionsToTSV,
   syncFitMonthToGAS,
   syncPayMonthToGAS,
+  pullFitMonthFromGAS,
+  pullPayMonthFromGAS,
+  pullAllFromGAS,
 } from './sync.js';
 
 // ==================== HELPERS ====================
@@ -1033,6 +1036,208 @@ async function handleSyncFitMonthFlow(monthPrefix) {
           showToast(`同步錯誤：${err.message}`);
         }
       });
+    }
+  );
+}
+
+function parseCycleCodesToTags(codes) {
+  if (!Array.isArray(codes)) return [];
+  return codes
+    .map((raw) => String(raw || '').trim().toUpperCase())
+    .filter(Boolean)
+    .map((code) => {
+      const m = code.match(/^(BP|SQ|DL)(\d+)$/);
+      if (m) {
+        const num = Number(m[2]);
+        return {
+          lift: m[1],
+          phase: num <= 3 ? 'intensity' : 'volume',
+          code,
+        };
+      }
+      return { lift: '', phase: '', code };
+    });
+}
+
+function mergePulledFitSessions(pulledSessions) {
+  if (!Array.isArray(pulledSessions) || pulledSessions.length === 0) return 0;
+
+  const exByName = {};
+  for (const ex of state.exercises) {
+    exByName[ex.name.trim().toLowerCase()] = ex;
+  }
+
+  let mergedCount = 0;
+  for (const raw of pulledSessions) {
+    if (!raw || !raw.date) continue;
+    const mappedExercises = (raw.exercises || []).map((rx, idx) => {
+      const cleanName = String(rx.name || '').trim();
+      const matched = exByName[cleanName.toLowerCase()];
+      const sets = (rx.sets || []).map((st) => ({
+        weight: Number(st.weight) || 0,
+        reps: Number(st.reps) || 0,
+        done: true,
+      }));
+      return {
+        id: `pull_${raw.date}_${idx}_${Date.now()}`,
+        exerciseId: matched ? matched.id : `sheet_${cleanName.toLowerCase().replace(/\s+/g, '_')}`,
+        name: matched ? matched.name : cleanName,
+        category: matched ? matched.category : 'aux',
+        isBodyweight: matched ? Boolean(matched.isBodyweight) : Boolean(rx.isBodyweight),
+        restSec: matched ? matched.defaultRestSec || 120 : 120,
+        sets,
+      };
+    });
+
+    const sessionObj = {
+      id: `log_${raw.date.replaceAll('-', '_')}`,
+      date: raw.date,
+      week: Number(raw.week) || 1,
+      dayType: raw.dayType || 'PUSH A',
+      cycleTags: parseCycleCodesToTags(raw.cycleCodes),
+      synced: true,
+      note: raw.note || '',
+      exercises: mappedExercises,
+    };
+
+    const existingIdx = state.sessions.findIndex((s) => s.date === raw.date);
+    if (existingIdx >= 0) {
+      sessionObj.id = state.sessions[existingIdx].id;
+      state.sessions[existingIdx] = sessionObj;
+    } else {
+      state.sessions.push(sessionObj);
+    }
+
+    if (state.activeDraft && state.activeDraft.date === raw.date) {
+      state.activeDraft = {
+        ...clone(sessionObj),
+        editingSessionId: sessionObj.id,
+      };
+    }
+    mergedCount++;
+  }
+
+  state.sessions.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  saveState();
+  return mergedCount;
+}
+
+function mergePulledPayEntries(pulledEntries) {
+  if (!Array.isArray(pulledEntries) || pulledEntries.length === 0) return 0;
+
+  let mergedCount = 0;
+  for (const raw of pulledEntries) {
+    if (!raw || !raw.date) continue;
+    const entryObj = {
+      id: `pay_${raw.date.replaceAll('-', '_')}`,
+      date: raw.date,
+      breakfast: Number(raw.breakfast) || 0,
+      lunch: Number(raw.lunch) || 0,
+      dinner: Number(raw.dinner) || 0,
+      items: Array.isArray(raw.items)
+        ? raw.items.map((it) => ({
+            type: it.type || '購物',
+            amount: Number(it.amount) || 0,
+            note: String(it.note || '').trim(),
+          }))
+        : [],
+    };
+
+    const existingIdx = state.payEntries.findIndex((p) => p.date === raw.date);
+    if (existingIdx >= 0) {
+      entryObj.id = state.payEntries[existingIdx].id;
+      state.payEntries[existingIdx] = entryObj;
+    } else {
+      state.payEntries.push(entryObj);
+    }
+    mergedCount++;
+  }
+
+  state.payEntries.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  saveState();
+  return mergedCount;
+}
+
+async function handlePullFitMonthFlow(monthPrefix) {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  const targetTab = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'FIT',
+    state.settings.tabNamingFormat !== 'MMM'
+  );
+  showToast(`正在從試算表拉取 ${targetTab}...`);
+  try {
+    const res = await pullFitMonthFromGAS(
+      state.settings.gasWebAppUrl,
+      monthPrefix,
+      state.settings
+    );
+    if (!res.found) {
+      showToast(`試算表找不到 ${res.tab}`);
+      return;
+    }
+    const count = mergePulledFitSessions(res.sessions);
+    renderMain();
+    showToast(`已從 ${res.tab} 拉取 ${count} 場訓練`);
+  } catch (err) {
+    showToast(`拉取失敗：${err.message}`);
+  }
+}
+
+async function handlePullPayMonthFlow(monthPrefix) {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  const targetTab = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'PAY',
+    state.settings.tabNamingFormat !== 'MMM'
+  );
+  showToast(`正在從試算表拉取 ${targetTab}...`);
+  try {
+    const res = await pullPayMonthFromGAS(
+      state.settings.gasWebAppUrl,
+      monthPrefix,
+      state.settings
+    );
+    if (!res.found) {
+      showToast(`試算表找不到 ${res.tab}`);
+      return;
+    }
+    const count = mergePulledPayEntries(res.entries);
+    renderMain();
+    showToast(`已從 ${res.tab} 拉取 ${count} 筆記帳`);
+  } catch (err) {
+    showToast(`拉取失敗：${err.message}`);
+  }
+}
+
+function handlePullAllFromSheetFlow() {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  openConfirmSheet(
+    '從試算表拉取全部月份',
+    '會掃描試算表所有月份的 FIT 與 PAY 分頁，並以相同日期合併更新本機資料（其他未出現在試算表的日期會保留）。確定執行？',
+    '開始拉取',
+    async () => {
+      showToast('正在掃描並拉取整份試算表...');
+      try {
+        const res = await pullAllFromGAS(state.settings.gasWebAppUrl, state.settings);
+        const fitCount = mergePulledFitSessions(res.sessions);
+        const payCount = mergePulledPayEntries(res.payEntries);
+        renderAll();
+        showToast(
+          `完成！FIT ${res.fitTabs.length} 個分頁(${fitCount}場) · PAY ${res.payTabs.length} 個分頁(${payCount}筆)`
+        );
+      } catch (err) {
+        showToast(`拉取失敗：${err.message}`);
+      }
     }
   );
 }
@@ -2456,7 +2661,23 @@ function renderTimerView() {
   const hh = Math.floor(ui.pickerSec / 3600);
   const mm = Math.floor((ui.pickerSec % 3600) / 60);
   const ss = ui.pickerSec % 60;
-  const wrapNum = (val, mod) => String((val + mod) % mod).padStart(2, '0');
+  const ITEM_H = 54;
+
+  function buildWheelColumn(unit, max, currentVal) {
+    const items = [];
+    for (let i = 0; i <= max; i++) {
+      items.push(
+        `<div class="wheel-item ${i === currentVal ? 'active' : ''}" data-val="${i}">${String(i).padStart(2, '0')}</div>`
+      );
+    }
+    return `
+      <div class="wheel-col" data-unit="${unit}" data-max="${max}">
+        <div class="wheel-spacer"></div>
+        ${items.join('')}
+        <div class="wheel-spacer"></div>
+      </div>
+    `;
+  }
 
   const presetsHtml = state.timerPresets
     .map(
@@ -2479,23 +2700,12 @@ function renderTimerView() {
     ${topTabsHtml}
 
     <div class="wheel-picker-wrap tabular" id="wheelPicker">
-      <div class="wheel-col" data-unit="h">
-        <div class="wheel-neighbor" data-step="-3600">${wrapNum(hh - 1, 100)}</div>
-        <div class="wheel-current">${String(hh).padStart(2, '0')}</div>
-        <div class="wheel-neighbor" data-step="3600">${wrapNum(hh + 1, 100)}</div>
-      </div>
+      <div class="wheel-highlight"></div>
+      ${buildWheelColumn('h', 99, hh)}
       <div class="wheel-colon">:</div>
-      <div class="wheel-col" data-unit="m">
-        <div class="wheel-neighbor" data-step="-60">${wrapNum(mm - 1, 60)}</div>
-        <div class="wheel-current">${String(mm).padStart(2, '0')}</div>
-        <div class="wheel-neighbor" data-step="60">${wrapNum(mm + 1, 60)}</div>
-      </div>
+      ${buildWheelColumn('m', 59, mm)}
       <div class="wheel-colon">:</div>
-      <div class="wheel-col" data-unit="s">
-        <div class="wheel-neighbor" data-step="-15">${wrapNum(ss - 15, 60)}</div>
-        <div class="wheel-current">${String(ss).padStart(2, '0')}</div>
-        <div class="wheel-neighbor" data-step="15">${wrapNum(ss + 15, 60)}</div>
-      </div>
+      ${buildWheelColumn('s', 59, ss)}
     </div>
 
     <div class="section-header">
@@ -2515,32 +2725,125 @@ function renderTimerView() {
   bindTimerTopTabs();
 
   const wheelEl = document.getElementById('wheelPicker');
-  wheelEl.querySelectorAll('.wheel-neighbor').forEach((n) => {
-    n.addEventListener('click', () => {
-      const delta = Number(n.dataset.step);
-      ui.pickerSec = Math.max(5, Math.min(99 * 3600, ui.pickerSec + delta));
-      ui.selectedPresetId = null;
-      renderMain();
-    });
-  });
+  const colMap = {
+    h: wheelEl.querySelector('.wheel-col[data-unit="h"]'),
+    m: wheelEl.querySelector('.wheel-col[data-unit="m"]'),
+    s: wheelEl.querySelector('.wheel-col[data-unit="s"]'),
+  };
+  const wheelState = { h: hh, m: mm, s: ss };
+  let programmaticScrollUntil = 0;
 
-  wheelEl.querySelectorAll('.wheel-col').forEach((col) => {
-    col.addEventListener(
-      'wheel',
-      (e) => {
-        e.preventDefault();
-        const unit = col.dataset.unit;
-        const step = unit === 'h' ? 3600 : unit === 'm' ? 60 : 5;
-        const dir = e.deltaY > 0 ? 1 : -1;
-        ui.pickerSec = Math.max(5, Math.min(99 * 3600, ui.pickerSec + dir * step));
-        ui.selectedPresetId = null;
-        renderMain();
-      },
-      { passive: false }
-    );
-  });
+  function setActiveItem(col, val) {
+    const prev = col.querySelector('.wheel-item.active');
+    const next = col.querySelector(`.wheel-item[data-val="${val}"]`);
+    if (prev && prev !== next) prev.classList.remove('active');
+    if (next && !next.classList.contains('active')) next.classList.add('active');
+  }
+
+  function scrollColumnsTo(sec, smooth = true) {
+    const hVal = Math.max(0, Math.min(99, Math.floor(sec / 3600)));
+    const mVal = Math.floor((sec % 3600) / 60);
+    const sVal = sec % 60;
+    programmaticScrollUntil = Date.now() + 500;
+    const targets = { h: hVal, m: mVal, s: sVal };
+    Object.keys(targets).forEach((unit) => {
+      const col = colMap[unit];
+      const val = targets[unit];
+      wheelState[unit] = val;
+      setActiveItem(col, val);
+      if (smooth) {
+        col.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+      } else {
+        col.scrollTop = val * ITEM_H;
+      }
+    });
+  }
+
+  // Synchronously position initial scroll offsets (no flicker)
+  colMap.h.scrollTop = hh * ITEM_H;
+  colMap.m.scrollTop = mm * ITEM_H;
+  colMap.s.scrollTop = ss * ITEM_H;
 
   const presetListWrap = document.getElementById('presetListWrap');
+
+  Object.entries(colMap).forEach(([unit, col]) => {
+    const max = Number(col.dataset.max);
+    let rafId = null;
+    let suppressClickUntil = 0;
+
+    col.addEventListener(
+      'scroll',
+      () => {
+        if (rafId !== null) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          const idx = Math.max(0, Math.min(max, Math.round(col.scrollTop / ITEM_H)));
+          if (idx !== wheelState[unit]) {
+            wheelState[unit] = idx;
+            setActiveItem(col, idx);
+            ui.pickerSec = wheelState.h * 3600 + wheelState.m * 60 + wheelState.s;
+            if (Date.now() > programmaticScrollUntil && ui.selectedPresetId !== null) {
+              ui.selectedPresetId = null;
+              presetListWrap
+                .querySelectorAll('.preset-card.selected')
+                .forEach((el) => el.classList.remove('selected'));
+            }
+          }
+        });
+      },
+      { passive: true }
+    );
+
+    // Click any visible number to center it
+    col.addEventListener('click', (e) => {
+      if (Date.now() < suppressClickUntil) return;
+      const item = e.target.closest('.wheel-item');
+      if (!item) return;
+      const val = Number(item.dataset.val);
+      col.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+    });
+
+    // Desktop mouse drag support (touch uses 100% native momentum scrolling)
+    let mouseDragging = false;
+    let moved = false;
+    let startY = 0;
+    let startScroll = 0;
+
+    col.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      mouseDragging = true;
+      moved = false;
+      startY = e.clientY;
+      startScroll = col.scrollTop;
+      col.classList.add('dragging');
+      col.setPointerCapture?.(e.pointerId);
+    });
+
+    col.addEventListener('pointermove', (e) => {
+      if (!mouseDragging) return;
+      const delta = e.clientY - startY;
+      if (Math.abs(delta) > 3) moved = true;
+      col.scrollTop = startScroll - delta;
+    });
+
+    function endMouseDrag(e) {
+      if (!mouseDragging) return;
+      mouseDragging = false;
+      col.classList.remove('dragging');
+      if (col.hasPointerCapture?.(e.pointerId)) {
+        col.releasePointerCapture(e.pointerId);
+      }
+      if (moved) {
+        suppressClickUntil = Date.now() + 200;
+        const idx = Math.max(0, Math.min(max, Math.round(col.scrollTop / ITEM_H)));
+        col.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+      }
+    }
+
+    col.addEventListener('pointerup', endMouseDrag);
+    col.addEventListener('pointercancel', endMouseDrag);
+  });
+
   attachDragReorder(presetListWrap, {
     itemSelector: '.preset-card[data-drag-idx]',
     onReorder(fromIdx, toIdx) {
@@ -2566,12 +2869,19 @@ function renderTimerView() {
     if (!preset) return;
     ui.selectedPresetId = preset.id;
     ui.pickerSec = preset.seconds;
-    renderMain();
+    presetListWrap.querySelectorAll('.preset-card').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.presetId === preset.id);
+    });
+    scrollColumnsTo(preset.seconds, true);
   });
 
   document.getElementById('btnAddTimerPreset').addEventListener('click', () => openTimerPresetSheet(null));
 
   document.getElementById('btnStartPickerTimer').addEventListener('click', () => {
+    if (ui.pickerSec < 1) {
+      showToast('請設定大於 0 秒');
+      return;
+    }
     const p = state.timerPresets.find((x) => x.id === ui.selectedPresetId);
     startRestTimer(ui.pickerSec, p ? p.label : '計時', p ? p.label : '');
     renderMain();
@@ -2727,6 +3037,7 @@ function renderPayModule() {
       <div style="display:flex;gap:8px;margin-top:8px;">
         <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${ICONS.save(14)} ${draft.editingId ? '更新紀錄' : '儲存'}</button>
         <button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步本月</button>
+        <button class="btn btn-secondary" id="btnPullPay">${ICONS.download(14)} 拉取本月</button>
       </div>
     </div>
 
@@ -2888,6 +3199,10 @@ function bindPayEvents() {
     }
   });
 
+  document.getElementById('btnPullPay').addEventListener('click', () => {
+    handlePullPayMonthFlow(draft.date.slice(0, 7));
+  });
+
   mainView.querySelectorAll('[data-pay-card]').forEach((card) => {
     card.addEventListener('click', (e) => {
       const delBtn = e.target.closest('[data-pay-del]');
@@ -2949,8 +3264,16 @@ function renderDrawer() {
         <button class="btn btn-sm btn-secondary" id="drExportJson" title="下載本機資料備份">${ICONS.download(13)} 備份</button>
         <button class="btn btn-sm btn-secondary" id="drImportJson" title="從備份檔還原">${ICONS.upload(13)} 還原</button>
       </div>
-      <button class="btn btn-sm btn-secondary btn-block" id="drSyncMonthNow">${ICONS.cloud(14)} 立即同步本月訓練 (${escapeHtml(sampleTab)})</button>
-      <input type="file" id="drImportFile" accept="application/json" class="hidden" />
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+        <button class="btn btn-sm btn-secondary" id="drSyncMonthNow">${ICONS.upload(13)} 上傳本月訓練</button>
+        <button class="btn btn-sm btn-secondary" id="drPullFitMonthNow">${ICONS.download(13)} 拉取本月訓練</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+        <button class="btn btn-sm btn-secondary" id="drSyncPayMonthNow">${ICONS.upload(13)} 上傳本月記帳</button>
+        <button class="btn btn-sm btn-secondary" id="drPullPayMonthNow">${ICONS.download(13)} 拉取本月記帳</button>
+      </div>
+      <button class="btn btn-sm btn-secondary btn-block" id="drPullAllSheet">${ICONS.cloud(14)} 從試算表拉取全部月份 (FIT + PAY)</button>
+      <input type="file" id="drImportFile" accept="application/json,.json" class="hidden" />
     </div>
 
     <div class="card card-compact">
@@ -3010,13 +3333,53 @@ function renderDrawer() {
     showToast('設定已儲存');
   });
 
-  document.getElementById('drSyncMonthNow').addEventListener('click', () => {
+  function persistDrawerSyncInputs() {
     state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
     state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
     state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
     saveState();
+  }
+
+  document.getElementById('drSyncMonthNow').addEventListener('click', () => {
+    persistDrawerSyncInputs();
     closeDrawer();
     handleSyncFitMonthFlow(state.activeDraft.date.slice(0, 7));
+  });
+
+  document.getElementById('drPullFitMonthNow').addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    handlePullFitMonthFlow(state.activeDraft.date.slice(0, 7));
+  });
+
+  document.getElementById('drSyncPayMonthNow').addEventListener('click', async () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    const monthPrefix = (ui.payDraft?.date || todayISO()).slice(0, 7);
+    try {
+      showToast('正在上傳本月記帳...');
+      const res = await syncPayMonthToGAS(
+        state.settings.gasWebAppUrl,
+        monthPrefix,
+        state.payEntries,
+        state.settings
+      );
+      showToast(`已同步 ${res.count} 筆至 ${res.targetTab}`);
+    } catch (err) {
+      showToast(`記帳上傳失敗：${err.message}`);
+    }
+  });
+
+  document.getElementById('drPullPayMonthNow').addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    handlePullPayMonthFlow((ui.payDraft?.date || todayISO()).slice(0, 7));
+  });
+
+  document.getElementById('drPullAllSheet').addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    handlePullAllFromSheetFlow();
   });
 
   document.getElementById('drSyncAux').addEventListener('change', (e) => {
@@ -3040,15 +3403,28 @@ function renderDrawer() {
     saveState();
   });
 
-  document.getElementById('drExportJson').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  document.getElementById('drExportJson').addEventListener('click', async () => {
+    const filename = `syncfit-backup-${todayISO()}.json`;
+    const content = JSON.stringify(state, null, 2);
+    const nativeBackup =
+      window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.BackupFile;
+    if (nativeBackup) {
+      try {
+        const res = await nativeBackup.saveJson({ filename, content });
+        showToast(`已儲存至 ${res?.location || `Download/SyncFit/${filename}`}`);
+      } catch (err) {
+        showToast(`備份失敗：${err?.message || err}`);
+      }
+      return;
+    }
+    const blob = new Blob([content], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `syncfit-backup-${todayISO()}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('已下載 JSON 備份檔');
+    showToast('已下載至「下載」資料夾');
   });
 
   const fileInput = document.getElementById('drImportFile');

@@ -1,10 +1,8 @@
 /**
- * Google Sheets Monthly Sync & Export Adapter
+ * Google Sheets Two-Way Monthly Sync & Export Adapter
  *
- * Syncs an ENTIRE MONTH at a time so:
- *  - Editing any existing day updates it in place (zero duplicates!)
- *  - Variable exercise counts per day (3, 5, 8...) merge cleanly in Google Sheets
- *  - Format per row: 週次 | 日期 | 訓練日 | 項目 | 第1~8組 (重量,次數) | 備註
+ * - Push UP (App -> Sheet): syncFitMonthToGAS / syncPayMonthToGAS
+ * - Pull DOWN (Sheet -> App): pullFitMonthFromGAS / pullPayMonthFromGAS / pullAllFromGAS
  */
 
 const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -69,31 +67,10 @@ export function monthSessionsToTSV(sessions, includeAux = true) {
     .join('\n');
 }
 
-export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, settings) {
+async function postToGAS(webAppUrl, payload, errorPrefix = '同步失敗') {
   if (!webAppUrl || !webAppUrl.trim()) {
     throw new Error('尚未設定 Apps Script 網址');
   }
-
-  const targetTab = getMonthlyTabName(
-    `${monthPrefix}-01`,
-    'FIT',
-    settings.tabNamingFormat !== 'MMM'
-  );
-  const includeAux = settings.syncIncludeAux !== false;
-  const monthSessions = getMonthSessionsSorted(allSessions, monthPrefix);
-
-  const payload = {
-    action: 'syncFitMonth',
-    spreadsheetId: settings.spreadsheetId,
-    targetTab,
-    sessions: monthSessions.map((s) => ({
-      id: s.id,
-      date: s.date,
-      week: s.week,
-      dayType: s.dayType,
-      rows: sessionToSheetRows(s, includeAux),
-    })),
-  };
 
   const res = await fetch(webAppUrl.trim(), {
     method: 'POST',
@@ -102,19 +79,48 @@ export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, set
   });
 
   if (!res.ok) {
-    throw new Error(`同步失敗 (HTTP ${res.status})`);
+    throw new Error(`${errorPrefix} (HTTP ${res.status})`);
   }
 
   const data = await res.json().catch(() => ({ ok: true }));
-  if (data.error) throw new Error(data.error);
+  if (data.error) {
+    if (String(data.error).startsWith('Unknown action: pull')) {
+      throw new Error('試算表的 Apps Script 尚未更新至 v3 雙向同步版，請先貼上新版 Code.gs 並建立新版本部署');
+    }
+    throw new Error(data.error);
+  }
+  return data;
+}
+
+export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, settings) {
+  const targetTab = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'FIT',
+    settings.tabNamingFormat !== 'MMM'
+  );
+  const includeAux = settings.syncIncludeAux !== false;
+  const monthSessions = getMonthSessionsSorted(allSessions, monthPrefix);
+
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'syncFitMonth',
+      spreadsheetId: settings.spreadsheetId,
+      targetTab,
+      sessions: monthSessions.map((s) => ({
+        id: s.id,
+        date: s.date,
+        week: s.week,
+        dayType: s.dayType,
+        rows: sessionToSheetRows(s, includeAux),
+      })),
+    },
+    '同步失敗'
+  );
   return { ...data, targetTab, count: monthSessions.length };
 }
 
 export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, settings) {
-  if (!webAppUrl || !webAppUrl.trim()) {
-    throw new Error('尚未設定 Apps Script 網址');
-  }
-
   const targetTab = getMonthlyTabName(
     `${monthPrefix}-01`,
     'PAY',
@@ -124,24 +130,82 @@ export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, s
     .filter((e) => (e.date || '').startsWith(monthPrefix))
     .sort((a, b) => (a.date > b.date ? 1 : a.date < b.date ? -1 : 0));
 
-  const payload = {
-    action: 'syncPayMonth',
-    spreadsheetId: settings.spreadsheetId,
-    targetTab,
-    templateTab: 'PAY TEMPLATE',
-    entries: monthEntries,
-  };
-
-  const res = await fetch(webAppUrl.trim(), {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    throw new Error(`記帳同步失敗 (HTTP ${res.status})`);
-  }
-  const data = await res.json().catch(() => ({ ok: true }));
-  if (data.error) throw new Error(data.error);
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'syncPayMonth',
+      spreadsheetId: settings.spreadsheetId,
+      targetTab,
+      templateTab: 'PAY TEMPLATE',
+      entries: monthEntries,
+    },
+    '記帳同步失敗'
+  );
   return { ...data, targetTab, count: monthEntries.length };
+}
+
+export async function pullFitMonthFromGAS(webAppUrl, monthPrefix, settings) {
+  const targetTab = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'FIT',
+    settings.tabNamingFormat !== 'MMM'
+  );
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'pullFitMonth',
+      spreadsheetId: settings.spreadsheetId,
+      monthPrefix,
+      targetTab,
+    },
+    '拉取訓練失敗'
+  );
+  const result = data.result || {};
+  return {
+    tab: result.tab || targetTab,
+    found: Boolean(result.found),
+    sessions: Array.isArray(result.sessions) ? result.sessions : [],
+  };
+}
+
+export async function pullPayMonthFromGAS(webAppUrl, monthPrefix, settings) {
+  const targetTab = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'PAY',
+    settings.tabNamingFormat !== 'MMM'
+  );
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'pullPayMonth',
+      spreadsheetId: settings.spreadsheetId,
+      monthPrefix,
+      targetTab,
+    },
+    '拉取記帳失敗'
+  );
+  const result = data.result || {};
+  return {
+    tab: result.tab || targetTab,
+    found: Boolean(result.found),
+    entries: Array.isArray(result.entries) ? result.entries : [],
+  };
+}
+
+export async function pullAllFromGAS(webAppUrl, settings) {
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'pullAll',
+      spreadsheetId: settings.spreadsheetId,
+    },
+    '拉取全部資料失敗'
+  );
+  const result = data.result || {};
+  return {
+    fitTabs: Array.isArray(result.fitTabs) ? result.fitTabs : [],
+    payTabs: Array.isArray(result.payTabs) ? result.payTabs : [],
+    sessions: Array.isArray(result.sessions) ? result.sessions : [],
+    payEntries: Array.isArray(result.payEntries) ? result.payEntries : [],
+  };
 }
