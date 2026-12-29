@@ -502,8 +502,11 @@ const ui = {
   timerSubTab: 'picker',
   pickerSec: 180,
   selectedPresetId: 'tp_5',
-  // PAY draft
-  payDraft: createEmptyPayDraft(todayISO()),
+  // PAY Calendar state
+  payMode: 'month',
+  payYear: initYear,
+  payMonth: initMonth - 1,
+  paySelectedDate: initToday,
 };
 
 // ==================== DOM REFS ====================
@@ -709,7 +712,16 @@ function renderTopBar() {
 
   if (ui.activeModule === 'pay') {
     topBarTitle.textContent = 'PAY 記帳';
-    topBarActions.innerHTML = `${roBadge}<button class="btn btn-sm btn-secondary" id="btnBackToFit">回訓練</button>`;
+    topBarActions.innerHTML = `${roBadge}<button class="btn btn-sm btn-secondary" id="btnPayToday">今天</button><button class="btn btn-sm btn-secondary" id="btnBackToFit">回訓練</button>`;
+    document.getElementById('btnPayToday').addEventListener('click', () => {
+      const t = todayISO();
+      const [y, m] = t.split('-').map(Number);
+      ui.payYear = y;
+      ui.payMonth = m - 1;
+      ui.paySelectedDate = t;
+      ui.payMode = 'month';
+      renderAll();
+    });
     document.getElementById('btnBackToFit').addEventListener('click', () => {
       ui.activeModule = 'fit';
       state.settings.lastActiveModule = 'fit';
@@ -3979,224 +3991,443 @@ function openTimerPresetSheet(preset) {
 }
 
 // ==================== SIDEBAR MODULE: PAY ====================
-function getPayEntrySum(entry) {
+function getActivePayMonthPrefix() {
+  return `${ui.payYear}-${String(ui.payMonth + 1).padStart(2, '0')}`;
+}
+
+function selectDefaultPayDateForMonth(year, month) {
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const today = todayISO();
+  if (today.startsWith(monthPrefix)) return today;
+  const monthEntries = state.payEntries
+    .filter((e) => (e.date || '').startsWith(monthPrefix))
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (monthEntries.length > 0) return monthEntries[0].date;
+  return `${monthPrefix}-01`;
+}
+
+function formatWeekdayZh(isoDate) {
+  const [y, m, d] = (isoDate || todayISO()).split('-').map(Number);
+  return '日一二三四五六'[new Date(y, m - 1, d).getDay()];
+}
+
+function formatPayCellAmt(total) {
+  const val = Number(total) || 0;
+  if (val >= 100000) return `$${(val / 1000).toFixed(0)}k`;
+  if (val >= 10000) return `$${(val / 1000).toFixed(1)}k`;
+  return `$${Math.round(val)}`;
+}
+
+function getPayEntryBreakdown(entry) {
   const meals = (Number(entry.breakfast) || 0) + (Number(entry.lunch) || 0) + (Number(entry.dinner) || 0);
-  const extras = (entry.items || []).reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
-  return { meals, extras, total: meals + extras };
+  let shopping = 0;
+  let bills = 0;
+  let other = 0;
+  for (const it of entry.items || []) {
+    const amt = Number(it.amount) || 0;
+    if (it.type === '購物') shopping += amt;
+    else if (it.type === '繳費') bills += amt;
+    else other += amt;
+  }
+  const extras = shopping + bills + other;
+  return { meals, shopping, bills, other, extras, total: meals + extras };
+}
+
+function aggregatePayEntries(entries) {
+  let total = 0;
+  let meals = 0;
+  let shopping = 0;
+  let bills = 0;
+  let other = 0;
+  let count = 0;
+  for (const e of entries || []) {
+    const b = getPayEntryBreakdown(e);
+    total += b.total;
+    meals += b.meals;
+    shopping += b.shopping;
+    bills += b.bills;
+    other += b.other;
+    if (b.total > 0 || (e.items && e.items.length > 0)) count++;
+  }
+  return { total, meals, shopping, bills, other, extras: shopping + bills + other, count };
+}
+
+function getPayTypeBadgeClass(type) {
+  if (type === '購物') return 'badge-pay-shop';
+  if (type === '繳費') return 'badge-pay-bill';
+  return 'badge-pay-other';
+}
+
+function renderPayCatGridHtml(agg) {
+  return `
+    <div class="pay-cat-grid tabular">
+      <div class="pay-cat-box">
+        <div class="pay-cat-label"><span class="pay-cat-dot pay-dot-meals"></span>餐飲</div>
+        <div class="pay-cat-val">$${agg.meals.toLocaleString()}</div>
+      </div>
+      <div class="pay-cat-box">
+        <div class="pay-cat-label"><span class="pay-cat-dot pay-dot-shopping"></span>購物</div>
+        <div class="pay-cat-val">$${agg.shopping.toLocaleString()}</div>
+      </div>
+      <div class="pay-cat-box">
+        <div class="pay-cat-label"><span class="pay-cat-dot pay-dot-bills"></span>繳費</div>
+        <div class="pay-cat-val">$${agg.bills.toLocaleString()}</div>
+      </div>
+      <div class="pay-cat-box">
+        <div class="pay-cat-label"><span class="pay-cat-dot pay-dot-other"></span>其他</div>
+        <div class="pay-cat-val">$${agg.other.toLocaleString()}</div>
+      </div>
+    </div>
+  `;
+}
+
+async function handleSyncPayMonthFlow(monthPrefix) {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  try {
+    showToast('正在同步本月記帳...');
+    const res = await syncPayMonthToGAS(
+      state.settings.gasWebAppUrl,
+      monthPrefix,
+      state.payEntries,
+      state.settings
+    );
+    showToast(`已同步 ${res.count} 筆至 ${res.targetTab}`);
+  } catch (err) {
+    showToast(`記帳上傳失敗：${err.message}`);
+  }
 }
 
 function renderPayModule() {
-  const draft = ui.payDraft;
-  const totalAll = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).total, 0);
-  const totalFood = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).meals, 0);
-  const totalExtra = state.payEntries.reduce((s, e) => s + getPayEntrySum(e).extras, 0);
-  const payTabName = getMonthlyTabName(draft.date, 'PAY', state.settings.tabNamingFormat !== 'MMM');
+  const entriesByDate = {};
+  for (const e of state.payEntries) {
+    if (e && e.date) entriesByDate[e.date] = e;
+  }
 
-  const sortedEntries = [...state.payEntries].sort((a, b) => (a.date < b.date ? 1 : -1));
-
-  const dynamicRowsHtml = (draft.items || [])
-    .map(
-      (it, idx) => `
-      <div class="pay-item-row" data-pidx="${idx}">
-        <select data-pfield="type">
-          <option value="購物" ${it.type === '購物' ? 'selected' : ''}>購物</option>
-          <option value="繳費" ${it.type === '繳費' ? 'selected' : ''}>繳費</option>
-          <option value="其他" ${it.type === '其他' ? 'selected' : ''}>其他</option>
-        </select>
-        <input type="number" class="tabular" data-pfield="amount" placeholder="金額" value="${it.amount || ''}" />
-        <input type="text" data-pfield="note" placeholder="備註" value="${escapeHtml(it.note || '')}" />
-        <button class="mini-icon-btn" data-pdel="${idx}" aria-label="刪除">${ICONS.close(13)}</button>
-      </div>
-    `
-    )
-    .join('');
-
-  mainView.innerHTML = `
-    <div class="stats-strip tabular">
-      <div class="stat-box">
-        <div class="stat-num accent">$${totalAll.toLocaleString()}</div>
-        <div class="stat-label">總花費</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-num">$${totalFood.toLocaleString()}</div>
-        <div class="stat-label">餐飲</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-num">$${totalExtra.toLocaleString()}</div>
-        <div class="stat-label">購物 / 繳費</div>
-      </div>
+  let bodyHtml = `
+    <div class="segmented">
+      <button class="seg-btn ${ui.payMode === 'month' ? 'active' : ''}" data-pay-mode="month">月曆</button>
+      <button class="seg-btn ${ui.payMode === 'year' ? 'active' : ''}" data-pay-mode="year">年曆</button>
     </div>
-
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <strong>${draft.editingId ? `編輯 ${draft.date}` : '記帳'}</strong>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="badge badge-cycle">${escapeHtml(payTabName)}</span>
-          ${draft.editingId ? `<button class="btn btn-sm btn-secondary" id="btnCancelPayEdit">新增模式</button>` : ''}
-        </div>
-      </div>
-      <div class="field-group">
-        <label class="field-label">日期</label>
-        <input type="date" id="payDateInp" value="${draft.date}" />
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
-        <div><label class="field-label">早餐</label><input type="number" id="payB" placeholder="0" value="${draft.breakfast}" /></div>
-        <div><label class="field-label">午餐</label><input type="number" id="payL" placeholder="0" value="${draft.lunch}" /></div>
-        <div><label class="field-label">晚餐</label><input type="number" id="payD" placeholder="0" value="${draft.dinner}" /></div>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
-        <span class="field-label" style="margin:0;">消費項目</span>
-        <button class="btn btn-sm btn-secondary" id="btnAddPayItem">${ICONS.plus(13)} 新增項目</button>
-      </div>
-      <div id="payItemsWrap">${dynamicRowsHtml || '<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">無額外項目</div>'}</div>
-
-      <div style="display:flex;gap:8px;margin-top:8px;">
-        <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${ICONS.save(14)} ${draft.editingId ? '更新紀錄' : '儲存'}</button>
-        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步本月</button>`}
-        <button class="btn btn-secondary" id="btnPullPay">${ICONS.download(14)} 拉取本月</button>
-      </div>
-    </div>
-
-    <div class="section-header"><span class="section-title">歷史紀錄</span></div>
-    ${
-      sortedEntries.length > 0
-        ? sortedEntries
-            .map((p) => {
-              const { total } = getPayEntrySum(p);
-              const parts = [
-                p.breakfast ? `早$${p.breakfast}` : '',
-                p.lunch ? `午$${p.lunch}` : '',
-                p.dinner ? `晚$${p.dinner}` : '',
-                ...(p.items || []).map(
-                  (it) => `${it.type}$${it.amount}${it.note ? `(${it.note})` : ''}`
-                ),
-              ].filter(Boolean);
-
-              return `
-        <div class="card card-compact" data-pay-card="${p.id}" style="cursor:pointer;${draft.editingId === p.id ? 'border-color:var(--accent);' : ''}">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong class="tabular">${p.date}</strong>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <strong class="tabular" style="color:var(--accent);">$${total.toLocaleString()}</strong>
-              <button class="mini-icon-btn" data-pay-edit="${p.id}" aria-label="編輯">${ICONS.edit(13)}</button>
-              <button class="mini-icon-btn" data-pay-del="${p.id}" aria-label="刪除">${ICONS.close(13)}</button>
-            </div>
-          </div>
-          <div style="font-size:12.5px;color:var(--text-dim);margin-top:4px;">
-            ${escapeHtml(parts.join(' · ') || '—')}
-          </div>
-        </div>
-      `;
-            })
-            .join('')
-        : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">尚無記帳紀錄</div>`
-    }
   `;
 
-  bindPayEvents();
-}
+  if (ui.payMode === 'month') {
+    bodyHtml += buildPayMonthViewHtml(entriesByDate);
+  } else {
+    bodyHtml += buildPayYearViewHtml();
+  }
 
-function loadPayEntryIntoDraft(entry) {
-  ui.payDraft = {
-    editingId: entry.id,
-    date: entry.date,
-    breakfast: entry.breakfast || '',
-    lunch: entry.lunch || '',
-    dinner: entry.dinner || '',
-    items: clone(entry.items || []),
-  };
-  mainView.scrollTop = 0;
-  renderMain();
-}
+  mainView.innerHTML = bodyHtml;
 
-function bindPayEvents() {
-  const draft = ui.payDraft;
-
-  const cancelBtn = document.getElementById('btnCancelPayEdit');
-  if (cancelBtn) {
-    cancelBtn.addEventListener('click', () => {
-      ui.payDraft = createEmptyPayDraft(todayISO());
+  mainView.querySelectorAll('[data-pay-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.payMode = btn.dataset.payMode;
       renderMain();
     });
+  });
+
+  if (ui.payMode === 'month') bindPayMonthEvents();
+  else bindPayYearEvents();
+}
+
+function buildPayMonthViewHtml(entriesByDate) {
+  const year = ui.payYear;
+  const month = ui.payMonth;
+  const firstDay = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const startOffset = firstDay.getDay();
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const today = todayISO();
+
+  const monthEntries = state.payEntries.filter((e) => (e.date || '').startsWith(monthPrefix));
+  const monthAgg = aggregatePayEntries(monthEntries);
+  const payTabName = getMonthlyTabName(
+    `${monthPrefix}-01`,
+    'PAY',
+    state.settings.tabNamingFormat !== 'MMM'
+  );
+
+  let cellsHtml = '';
+  for (let i = 0; i < startOffset; i++) {
+    cellsHtml += `<div class="cal-cell empty"></div>`;
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+    const entry = entriesByDate[iso];
+    const isSel = ui.paySelectedDate === iso;
+    const isToday = iso === today;
+    let hasData = false;
+    let innerHtml = '';
+
+    if (entry) {
+      const b = getPayEntryBreakdown(entry);
+      if (b.total > 0 || (entry.items && entry.items.length > 0)) {
+        hasData = true;
+        const dots = [];
+        if (b.meals > 0) dots.push('<span class="pay-cat-dot pay-dot-meals"></span>');
+        if (b.shopping > 0) dots.push('<span class="pay-cat-dot pay-dot-shopping"></span>');
+        if (b.bills > 0) dots.push('<span class="pay-cat-dot pay-dot-bills"></span>');
+        if (b.other > 0) dots.push('<span class="pay-cat-dot pay-dot-other"></span>');
+        innerHtml = `
+          <span class="pay-cal-amt tabular">${formatPayCellAmt(b.total)}</span>
+          ${dots.length > 0 ? `<div class="pay-cal-dots">${dots.join('')}</div>` : ''}
+        `;
+      }
+    }
+
+    cellsHtml += `
+      <div class="cal-cell ${hasData ? 'has-log' : ''} ${isSel ? 'selected' : ''} ${isToday ? 'today' : ''}" data-pay-date="${iso}">
+        <span class="cal-day-num tabular">${d}</span>
+        ${innerHtml}
+      </div>
+    `;
   }
 
-  document.getElementById('payDateInp').addEventListener('change', (e) => {
-    const newDate = e.target.value;
-    const existing = state.payEntries.find((p) => p.date === newDate);
-    if (existing && existing.id !== draft.editingId) {
-      loadPayEntryIntoDraft(existing);
-      showToast(`已載入 ${newDate}`);
-      return;
-    }
-    draft.date = newDate;
-    renderMain();
-  });
+  const selEntry = entriesByDate[ui.paySelectedDate];
+  const wk = formatWeekdayZh(ui.paySelectedDate);
+  let detailHtml = '';
 
-  document.getElementById('payB').addEventListener('input', (e) => (draft.breakfast = e.target.value));
-  document.getElementById('payL').addEventListener('input', (e) => (draft.lunch = e.target.value));
-  document.getElementById('payD').addEventListener('input', (e) => (draft.dinner = e.target.value));
+  if (!selEntry) {
+    detailHtml = `
+      <div class="card" style="text-align:center;">
+        <div style="font-weight:700;margin-bottom:4px;" class="tabular">${ui.paySelectedDate} (週${wk})</div>
+        <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:${state.settings.readOnlyMode ? '0' : '10px'};">當日尚無消費紀錄</div>
+        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-primary btn-sm" id="btnPayEditSelected">${ICONS.plus(14)} 登記消費</button>`}
+      </div>
+    `;
+  } else {
+    const b = getPayEntryBreakdown(selEntry);
+    const items = selEntry.items || [];
+    const mealsHtml =
+      b.meals > 0
+        ? `
+          <div class="pay-detail-meals tabular">
+            <div class="pay-meal-chip">早餐<strong>${selEntry.breakfast ? `$${Number(selEntry.breakfast).toLocaleString()}` : '—'}</strong></div>
+            <div class="pay-meal-chip">午餐<strong>${selEntry.lunch ? `$${Number(selEntry.lunch).toLocaleString()}` : '—'}</strong></div>
+            <div class="pay-meal-chip">晚餐<strong>${selEntry.dinner ? `$${Number(selEntry.dinner).toLocaleString()}` : '—'}</strong></div>
+          </div>
+        `
+        : '';
 
-  document.getElementById('btnAddPayItem').addEventListener('click', () => {
-    draft.items.push({ type: '購物', amount: '', note: '' });
-    renderMain();
-  });
+    const itemsHtml = items
+      .map(
+        (it) => `
+        <div class="pay-detail-row">
+          <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+            <span class="badge ${getPayTypeBadgeClass(it.type)}">${escapeHtml(it.type || '其他')}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.note || it.type || '其他')}</span>
+          </div>
+          <strong class="tabular" style="flex-shrink:0;">$${(Number(it.amount) || 0).toLocaleString()}</strong>
+        </div>
+      `
+      )
+      .join('');
 
-  const itemsWrap = document.getElementById('payItemsWrap');
-  itemsWrap.addEventListener('input', (e) => {
-    const row = e.target.closest('.pay-item-row');
-    if (!row) return;
-    const idx = Number(row.dataset.pidx);
-    const field = e.target.dataset.pfield;
-    draft.items[idx][field] = field === 'amount' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value;
-  });
-  itemsWrap.addEventListener('change', (e) => {
-    const row = e.target.closest('.pay-item-row');
-    if (!row) return;
-    const idx = Number(row.dataset.pidx);
-    const field = e.target.dataset.pfield;
-    if (field === 'type') draft.items[idx].type = e.target.value;
-  });
-  itemsWrap.addEventListener('click', (e) => {
-    const delBtn = e.target.closest('[data-pdel]');
-    if (!delBtn) return;
-    draft.items.splice(Number(delBtn.dataset.pdel), 1);
-    renderMain();
-  });
-
-  function savePayDraft() {
-    const cleanedItems = (draft.items || [])
-      .filter((it) => Number(it.amount) > 0 || (it.note && it.note.trim() !== ''))
-      .map((it) => ({
-        type: it.type || '購物',
-        amount: Number(it.amount) || 0,
-        note: (it.note || '').trim(),
-      }));
-
-    const record = {
-      id: draft.editingId || `pay_${draft.date}_${Date.now()}`,
-      date: draft.date,
-      breakfast: Number(draft.breakfast) || 0,
-      lunch: Number(draft.lunch) || 0,
-      dinner: Number(draft.dinner) || 0,
-      items: cleanedItems,
-    };
-
-    const idx = state.payEntries.findIndex(
-      (p) => (draft.editingId && p.id === draft.editingId) || p.date === record.date
-    );
-    if (idx >= 0) {
-      record.id = state.payEntries[idx].id;
-      state.payEntries[idx] = record;
-    } else {
-      state.payEntries.unshift(record);
-    }
-    saveState();
-    ui.payDraft = createEmptyPayDraft(todayISO());
-    return record;
+    detailHtml = `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong class="tabular">${selEntry.date} (週${wk})</strong>
+          <strong class="tabular" style="font-size:17px;color:var(--accent);">$${b.total.toLocaleString()}</strong>
+        </div>
+        ${mealsHtml}
+        ${itemsHtml}
+        ${b.meals === 0 && items.length === 0 ? `<div style="font-size:12.5px;color:var(--text-muted);text-align:center;padding:4px 0;">金額為 $0</div>` : ''}
+        ${
+          state.settings.readOnlyMode
+            ? ''
+            : `<div style="display:flex;gap:6px;margin-top:10px;">
+                 <button class="btn btn-sm btn-primary" id="btnPayEditSelected">${ICONS.edit(13)} 編輯</button>
+                 <button class="btn btn-sm btn-danger" id="btnPayDelSelected">${ICONS.trash(13)} 刪除</button>
+               </div>`
+        }
+      </div>
+    `;
   }
 
-  function hasPayDraftInput() {
+  return `
+    <div class="card card-compact pay-summary-card">
+      <div class="pay-summary-head">
+        <div>
+          <div class="field-label" style="margin-bottom:2px;">本月總花費</div>
+          <div class="pay-summary-total tabular">$${monthAgg.total.toLocaleString()}</div>
+          <div class="pay-summary-sub tabular">${monthAgg.count} 天有紀錄</div>
+        </div>
+        <span class="badge badge-cycle">${escapeHtml(payTabName)}</span>
+      </div>
+      ${renderPayCatGridHtml(monthAgg)}
+      <div class="pay-summary-actions">
+        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-sm btn-primary" style="flex:1;" id="btnPayQuickAdd">${ICONS.plus(13)} 記帳</button>`}
+        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="btnPaySyncMonth">${ICONS.cloud(13)} 同步本月</button>`}
+        <button class="btn btn-sm btn-secondary" id="btnPayPullMonth">${ICONS.download(13)} 拉取本月</button>
+      </div>
+    </div>
+
+    <div class="card card-compact">
+      <div class="cal-header">
+        <button class="icon-btn" id="btnPayPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
+        <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
+        <button class="icon-btn" id="btnPayNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
+      </div>
+      <div class="cal-weekdays">
+        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+      </div>
+      <div class="cal-grid">${cellsHtml}</div>
+    </div>
+
+    ${detailHtml}
+  `;
+}
+
+function bindPayMonthEvents() {
+  document.getElementById('btnPayPrevMonth').addEventListener('click', () => {
+    if (ui.payMonth === 0) {
+      ui.payMonth = 11;
+      ui.payYear -= 1;
+    } else ui.payMonth -= 1;
+    ui.paySelectedDate = selectDefaultPayDateForMonth(ui.payYear, ui.payMonth);
+    renderMain();
+  });
+
+  document.getElementById('btnPayNextMonth').addEventListener('click', () => {
+    if (ui.payMonth === 11) {
+      ui.payMonth = 0;
+      ui.payYear += 1;
+    } else ui.payMonth += 1;
+    ui.paySelectedDate = selectDefaultPayDateForMonth(ui.payYear, ui.payMonth);
+    renderMain();
+  });
+
+  mainView.querySelectorAll('.cal-cell[data-pay-date]').forEach((cell) => {
+    cell.addEventListener('click', () => {
+      ui.paySelectedDate = cell.dataset.payDate;
+      renderMain();
+    });
+  });
+
+  document.getElementById('btnPayQuickAdd')?.addEventListener('click', () => {
+    openPayEditorSheet(ui.paySelectedDate);
+  });
+
+  document.getElementById('btnPayEditSelected')?.addEventListener('click', () => {
+    openPayEditorSheet(ui.paySelectedDate);
+  });
+
+  document.getElementById('btnPaySyncMonth')?.addEventListener('click', () => {
+    handleSyncPayMonthFlow(getActivePayMonthPrefix());
+  });
+
+  document.getElementById('btnPayPullMonth')?.addEventListener('click', () => {
+    handlePullPayMonthFlow(getActivePayMonthPrefix());
+  });
+
+  document.getElementById('btnPayDelSelected')?.addEventListener('click', () => {
+    const target = state.payEntries.find((p) => p.date === ui.paySelectedDate);
+    if (!target) return;
+    openConfirmSheet('刪除消費紀錄', `確定刪除 ${target.date} 的紀錄？`, '確定刪除', () => {
+      state.payEntries = state.payEntries.filter((p) => p.id !== target.id);
+      saveState();
+      renderMain();
+      showToast('已刪除');
+    });
+  });
+}
+
+function buildPayYearViewHtml() {
+  const year = ui.payYear;
+  const yearEntries = state.payEntries.filter((e) => (e.date || '').startsWith(`${year}-`));
+  const yearAgg = aggregatePayEntries(yearEntries);
+
+  let monthsHtml = '';
+  for (let m = 0; m < 12; m++) {
+    const prefix = `${year}-${String(m + 1).padStart(2, '0')}`;
+    const mAgg = aggregatePayEntries(yearEntries.filter((e) => (e.date || '').startsWith(prefix)));
+    const hasSpend = mAgg.total > 0 || mAgg.count > 0;
+    const catRows = [
+      { label: '餐飲', dot: 'pay-dot-meals', val: mAgg.meals },
+      { label: '購物', dot: 'pay-dot-shopping', val: mAgg.shopping },
+      { label: '繳費', dot: 'pay-dot-bills', val: mAgg.bills },
+      { label: '其他', dot: 'pay-dot-other', val: mAgg.other },
+    ]
+      .map(
+        (c) => `
+        <div class="pay-year-cat-row ${c.val === 0 ? 'dim' : ''}">
+          <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pay-cat-dot ${c.dot}"></span>${c.label}</span>
+          <span class="tabular">$${c.val.toLocaleString()}</span>
+        </div>
+      `
+      )
+      .join('');
+
+    monthsHtml += `
+      <div class="pay-year-card ${m === ui.payMonth ? 'active' : ''} ${hasSpend ? '' : 'empty'}" data-pay-jump-month="${m}">
+        <div class="pay-year-head">
+          <span style="font-size:13px;font-weight:700;">${m + 1}月</span>
+          <strong class="tabular" style="font-size:14px;color:${hasSpend ? 'var(--accent)' : 'var(--text-muted)'};">$${mAgg.total.toLocaleString()}</strong>
+        </div>
+        ${hasSpend ? `<div class="pay-year-cats">${catRows}</div>` : `<div class="pay-year-empty">尚無紀錄</div>`}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card card-compact">
+      <div class="cal-header" style="margin-bottom:0;">
+        <button class="icon-btn" id="btnPayPrevYear" aria-label="上一年">${ICONS.chevronLeft(18)}</button>
+        <div class="cal-month-title tabular">${year} 年</div>
+        <button class="icon-btn" id="btnPayNextYear" aria-label="下一年">${ICONS.chevronRight(18)}</button>
+      </div>
+    </div>
+
+    <div class="card card-compact pay-summary-card">
+      <div class="pay-summary-head">
+        <div>
+          <div class="field-label" style="margin-bottom:2px;">年度總花費</div>
+          <div class="pay-summary-total tabular">$${yearAgg.total.toLocaleString()}</div>
+          <div class="pay-summary-sub tabular">${yearAgg.count} 天有紀錄</div>
+        </div>
+      </div>
+      ${renderPayCatGridHtml(yearAgg)}
+    </div>
+
+    <div class="pay-year-grid">${monthsHtml}</div>
+  `;
+}
+
+function bindPayYearEvents() {
+  document.getElementById('btnPayPrevYear').addEventListener('click', () => {
+    ui.payYear -= 1;
+    renderMain();
+  });
+  document.getElementById('btnPayNextYear').addEventListener('click', () => {
+    ui.payYear += 1;
+    renderMain();
+  });
+  mainView.querySelectorAll('[data-pay-jump-month]').forEach((card) => {
+    card.addEventListener('click', () => {
+      ui.payMonth = Number(card.dataset.payJumpMonth);
+      ui.paySelectedDate = selectDefaultPayDateForMonth(ui.payYear, ui.payMonth);
+      ui.payMode = 'month';
+      renderMain();
+    });
+  });
+}
+
+function openPayEditorSheet(dateIso) {
+  const existing = state.payEntries.find((p) => p.date === dateIso);
+  const draft = existing
+    ? {
+        editingId: existing.id,
+        date: existing.date,
+        breakfast: existing.breakfast || '',
+        lunch: existing.lunch || '',
+        dinner: existing.dinner || '',
+        items: clone(existing.items || []),
+      }
+    : createEmptyPayDraft(dateIso || todayISO());
+
+  function hasDraftInput() {
     const hasMeals =
       (draft.breakfast !== '' && draft.breakfast != null && Number(draft.breakfast) > 0) ||
       (draft.lunch !== '' && draft.lunch != null && Number(draft.lunch) > 0) ||
@@ -4209,60 +4440,184 @@ function bindPayEvents() {
     return hasMeals || hasItems;
   }
 
-  document.getElementById('btnSavePay').addEventListener('click', () => {
-    if (!hasPayDraftInput() && !draft.editingId) {
-      showToast('請先輸入金額或消費項目');
-      return;
-    }
-    const rec = savePayDraft();
-    renderMain();
-    showToast(`已儲存 ${rec.date}`);
-  });
+  function computeDraftTotal() {
+    const meals =
+      (Number(draft.breakfast) || 0) +
+      (Number(draft.lunch) || 0) +
+      (Number(draft.dinner) || 0);
+    const extras = (draft.items || []).reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
+    return meals + extras;
+  }
 
-  document.getElementById('btnSyncPay')?.addEventListener('click', async () => {
-    let monthPrefix = (draft.date || todayISO()).slice(0, 7);
-    if (hasPayDraftInput() || draft.editingId) {
-      const rec = savePayDraft();
-      renderMain();
-      monthPrefix = rec.date.slice(0, 7);
-    }
-    try {
-      showToast('正在同步本月記帳...');
-      const res = await syncPayMonthToGAS(
-        state.settings.gasWebAppUrl,
-        monthPrefix,
-        state.payEntries,
-        state.settings
-      );
-      showToast(`已同步 ${res.count} 筆至 ${res.targetTab}`);
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
+  openSheet(
+    existing ? `編輯 ${draft.date}` : `登記消費 · ${draft.date}`,
+    `
+      <div class="field-group">
+        <label class="field-label">日期</label>
+        <input type="date" id="paySheetDate" value="${draft.date}" />
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
+        <div><label class="field-label">早餐</label><input type="number" inputmode="numeric" min="0" id="paySheetB" placeholder="0" value="${draft.breakfast}" /></div>
+        <div><label class="field-label">午餐</label><input type="number" inputmode="numeric" min="0" id="paySheetL" placeholder="0" value="${draft.lunch}" /></div>
+        <div><label class="field-label">晚餐</label><input type="number" inputmode="numeric" min="0" id="paySheetD" placeholder="0" value="${draft.dinner}" /></div>
+      </div>
 
-  document.getElementById('btnPullPay').addEventListener('click', () => {
-    handlePullPayMonthFlow(draft.date.slice(0, 7));
-  });
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
+        <span class="field-label" style="margin:0;">消費項目</span>
+        <button type="button" class="btn btn-sm btn-secondary" id="btnPaySheetAddItem">${ICONS.plus(13)} 新增項目</button>
+      </div>
+      <div id="paySheetItemsWrap"></div>
 
-  mainView.querySelectorAll('[data-pay-card]').forEach((card) => {
-    card.addEventListener('click', (e) => {
-      const delBtn = e.target.closest('[data-pay-del]');
-      if (delBtn) {
-        e.stopPropagation();
-        const target = state.payEntries.find((p) => p.id === delBtn.dataset.payDel);
-        if (!target) return;
-        openConfirmSheet('刪除消費紀錄', `確定刪除 ${target.date} 的紀錄？`, '確定刪除', () => {
-          state.payEntries = state.payEntries.filter((p) => p.id !== target.id);
-          if (ui.payDraft.editingId === target.id) ui.payDraft = createEmptyPayDraft(todayISO());
-          saveState();
-          renderMain();
-        });
-        return;
+      <div class="pay-sheet-total-bar">
+        <span>當日合計</span>
+        <strong class="tabular" id="paySheetTotal">$0</strong>
+      </div>
+
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-secondary" id="btnPaySheetCancel">取消</button>
+        <button type="button" class="btn btn-primary" style="flex:1;" id="btnPaySheetSave">${ICONS.save(14)} ${existing ? '更新紀錄' : '儲存'}</button>
+      </div>
+    `,
+    (body) => {
+      const itemsWrap = body.querySelector('#paySheetItemsWrap');
+      const totalEl = body.querySelector('#paySheetTotal');
+
+      function updateSheetTotal() {
+        totalEl.textContent = `$${computeDraftTotal().toLocaleString()}`;
       }
-      const entry = state.payEntries.find((p) => p.id === card.dataset.payCard);
-      if (entry) loadPayEntryIntoDraft(entry);
-    });
-  });
+
+      function renderSheetItems() {
+        const list = draft.items || [];
+        if (list.length === 0) {
+          itemsWrap.innerHTML = `<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">無額外項目</div>`;
+          return;
+        }
+        itemsWrap.innerHTML = list
+          .map(
+            (it, idx) => `
+            <div class="pay-item-row" data-pidx="${idx}">
+              <select data-pfield="type">
+                <option value="購物" ${it.type === '購物' ? 'selected' : ''}>購物</option>
+                <option value="繳費" ${it.type === '繳費' ? 'selected' : ''}>繳費</option>
+                <option value="其他" ${it.type === '其他' ? 'selected' : ''}>其他</option>
+              </select>
+              <input type="number" inputmode="numeric" min="0" class="tabular" data-pfield="amount" placeholder="金額" value="${it.amount === 0 ? 0 : it.amount || ''}" />
+              <input type="text" data-pfield="note" placeholder="備註" value="${escapeHtml(it.note || '')}" />
+              <button type="button" class="mini-icon-btn" data-pdel="${idx}" aria-label="刪除">${ICONS.close(13)}</button>
+            </div>
+          `
+          )
+          .join('');
+      }
+
+      renderSheetItems();
+      updateSheetTotal();
+
+      body.querySelector('#paySheetDate').addEventListener('change', (e) => {
+        const newDate = e.target.value;
+        if (!newDate) return;
+        const other = state.payEntries.find((p) => p.date === newDate);
+        if (other && other.id !== draft.editingId) {
+          openPayEditorSheet(newDate);
+          showToast(`已載入 ${newDate}`);
+          return;
+        }
+        draft.date = newDate;
+        sheetTitle.textContent = draft.editingId ? `編輯 ${newDate}` : `登記消費 · ${newDate}`;
+      });
+
+      body.querySelector('#paySheetB').addEventListener('input', (e) => {
+        draft.breakfast = e.target.value;
+        updateSheetTotal();
+      });
+      body.querySelector('#paySheetL').addEventListener('input', (e) => {
+        draft.lunch = e.target.value;
+        updateSheetTotal();
+      });
+      body.querySelector('#paySheetD').addEventListener('input', (e) => {
+        draft.dinner = e.target.value;
+        updateSheetTotal();
+      });
+
+      body.querySelector('#btnPaySheetAddItem').addEventListener('click', () => {
+        draft.items.push({ type: '購物', amount: '', note: '' });
+        renderSheetItems();
+      });
+
+      itemsWrap.addEventListener('input', (e) => {
+        const row = e.target.closest('.pay-item-row');
+        if (!row) return;
+        const idx = Number(row.dataset.pidx);
+        const field = e.target.dataset.pfield;
+        draft.items[idx][field] =
+          field === 'amount' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value;
+        updateSheetTotal();
+      });
+
+      itemsWrap.addEventListener('change', (e) => {
+        const row = e.target.closest('.pay-item-row');
+        if (!row) return;
+        const idx = Number(row.dataset.pidx);
+        const field = e.target.dataset.pfield;
+        if (field === 'type') draft.items[idx].type = e.target.value;
+      });
+
+      itemsWrap.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-pdel]');
+        if (!delBtn) return;
+        draft.items.splice(Number(delBtn.dataset.pdel), 1);
+        renderSheetItems();
+        updateSheetTotal();
+      });
+
+      body.querySelector('#btnPaySheetCancel').addEventListener('click', closeSheet);
+
+      body.querySelector('#btnPaySheetSave').addEventListener('click', () => {
+        if (!hasDraftInput() && !draft.editingId) {
+          showToast('請先輸入金額或消費項目');
+          return;
+        }
+        const cleanedItems = (draft.items || [])
+          .filter((it) => Number(it.amount) > 0 || (it.note && it.note.trim() !== ''))
+          .map((it) => ({
+            type: it.type || '購物',
+            amount: Number(it.amount) || 0,
+            note: (it.note || '').trim(),
+          }));
+
+        const record = {
+          id: draft.editingId || `pay_${draft.date}_${Date.now()}`,
+          date: draft.date,
+          breakfast: Number(draft.breakfast) || 0,
+          lunch: Number(draft.lunch) || 0,
+          dinner: Number(draft.dinner) || 0,
+          items: cleanedItems,
+        };
+
+        const idx = state.payEntries.findIndex(
+          (p) => (draft.editingId && p.id === draft.editingId) || p.date === record.date
+        );
+        if (idx >= 0) {
+          record.id = state.payEntries[idx].id;
+          state.payEntries[idx] = record;
+        } else {
+          state.payEntries.push(record);
+        }
+        state.payEntries.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+        saveState();
+
+        const [y, m] = record.date.split('-').map(Number);
+        ui.payYear = y;
+        ui.payMonth = m - 1;
+        ui.paySelectedDate = record.date;
+        ui.payMode = 'month';
+
+        closeSheet();
+        renderMain();
+        showToast(`已儲存 ${record.date}`);
+      });
+    }
+  );
 }
 
 // ==================== SIDE DRAWER (Zero Emojis!) ====================
@@ -4435,28 +4790,16 @@ function renderDrawer() {
     handlePullFitMonthFlow(state.activeDraft.date.slice(0, 7));
   });
 
-  document.getElementById('drSyncPayMonthNow')?.addEventListener('click', async () => {
+  document.getElementById('drSyncPayMonthNow')?.addEventListener('click', () => {
     persistDrawerSyncInputs();
     closeDrawer();
-    const monthPrefix = (ui.payDraft?.date || todayISO()).slice(0, 7);
-    try {
-      showToast('正在上傳本月記帳...');
-      const res = await syncPayMonthToGAS(
-        state.settings.gasWebAppUrl,
-        monthPrefix,
-        state.payEntries,
-        state.settings
-      );
-      showToast(`已同步 ${res.count} 筆至 ${res.targetTab}`);
-    } catch (err) {
-      showToast(`記帳上傳失敗：${err.message}`);
-    }
+    handleSyncPayMonthFlow(getActivePayMonthPrefix());
   });
 
   document.getElementById('drPullPayMonthNow').addEventListener('click', () => {
     persistDrawerSyncInputs();
     closeDrawer();
-    handlePullPayMonthFlow((ui.payDraft?.date || todayISO()).slice(0, 7));
+    handlePullPayMonthFlow(getActivePayMonthPrefix());
   });
 
   document.getElementById('drPullAllSheet').addEventListener('click', () => {
@@ -4556,7 +4899,12 @@ function renderDrawer() {
           todayISO(),
           state.settings.currentWeek
         );
-        ui.payDraft = createEmptyPayDraft(todayISO());
+        const t = todayISO();
+        const [y, m] = t.split('-').map(Number);
+        ui.payYear = y;
+        ui.payMonth = m - 1;
+        ui.paySelectedDate = t;
+        ui.payMode = 'month';
         saveState();
         closeDrawer();
         renderAll();
@@ -4578,7 +4926,12 @@ function renderDrawer() {
         todayISO(),
         state.settings.currentWeek
       );
-      ui.payDraft = createEmptyPayDraft(todayISO());
+      const t = todayISO();
+      const [y, m] = t.split('-').map(Number);
+      ui.payYear = y;
+      ui.payMonth = m - 1;
+      ui.paySelectedDate = t;
+      ui.payMode = 'month';
       saveState();
       closeDrawer();
       renderAll();
