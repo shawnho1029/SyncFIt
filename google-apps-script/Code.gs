@@ -1,5 +1,5 @@
 /**
- * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v4 雙向整月動態同步 + × 格式 + 可選寫入密鑰版)
+ * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v4 雙向整月動態同步 + × 格式版)
  *
  * 更新方法（網址不會變！不用重新貼回 App）：
  * 1. 開啟試算表 →「擴充功能」→「Apps Script」
@@ -8,21 +8,12 @@
  *    → 版本選「建立新版本」→ 按「部署」即可！
  * （如果是第一次使用，選「部署 → 新增部署作業 → 網頁應用程式 → 執行身分：我 / 存取權：所有人」並複製網址貼進 App 側欄）
  *
- * 家人唯讀權限設定（可選）：
- * - 若想讓家人「只能拉取檢視（Pull）、不能上傳覆蓋（Push）」：
- *   把下方 WRITE_KEY 改成你的私密字串（例如 var WRITE_KEY = 'mySecret123';）並重新部署新版本。
- *   - 你自己的 App：側欄填入同樣的「寫入密鑰」即可上傳 + 拉取
- *   - 家人的 App：不填密鑰並開啟「唯讀檢視模式」，就只能拉取，即使被呼叫寫入也會被這裡擋下！
- * - 如果留空 ''，代表所有人持有網址皆可讀寫。
+ * 家人唯讀連結說明：
+ * - 若想給家人「只能拉取檢視（Pull）、完全不能寫入（Push）」的專屬連結，
+ *   請另外部署同目錄下的 Code-ReadOnly.gs，會產生一條獨立的唯讀 /exec 網址。
  */
 
-var WRITE_KEY = '';
 var MONTH_ABBR_LIST = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
-function isWriteAuthorized(payload) {
-  if (!WRITE_KEY) return true;
-  return String(payload && payload.writeKey ? payload.writeKey : '') === String(WRITE_KEY);
-}
 
 function doPost(e) {
   try {
@@ -33,16 +24,10 @@ function doPost(e) {
       : SpreadsheetApp.getActiveSpreadsheet();
 
     if (payload.action === 'syncFitMonth') {
-      if (!isWriteAuthorized(payload)) {
-        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
-      }
       return jsonResponse({ ok: true, result: handleSyncFitMonth(ss, payload) });
     }
 
     if (payload.action === 'syncPayMonth') {
-      if (!isWriteAuthorized(payload)) {
-        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
-      }
       return jsonResponse({ ok: true, result: handleSyncPayMonth(ss, payload) });
     }
 
@@ -60,9 +45,6 @@ function doPost(e) {
 
     // Legacy single-day fallback routes cleanly
     if (payload.action === 'syncWorkout' && payload.session) {
-      if (!isWriteAuthorized(payload)) {
-        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
-      }
       return jsonResponse({
         ok: true,
         result: handleSyncFitMonth(ss, {
@@ -73,9 +55,6 @@ function doPost(e) {
     }
 
     if (payload.action === 'syncPay' && payload.entry) {
-      if (!isWriteAuthorized(payload)) {
-        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
-      }
       return jsonResponse({
         ok: true,
         result: handleSyncPayMonth(ss, {
@@ -95,8 +74,7 @@ function doPost(e) {
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'SyncFit Google Sheets Bridge v4 (Two-Way + × + Optional WriteKey)',
-    writeProtected: Boolean(WRITE_KEY),
+    service: 'SyncFit Google Sheets Bridge v4 (Two-Way + ×)',
   });
 }
 

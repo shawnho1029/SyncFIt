@@ -110,7 +110,6 @@ export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, set
       action: 'syncFitMonth',
       spreadsheetId: settings.spreadsheetId,
       targetTab,
-      writeKey: settings.gasWriteKey || '',
       sessions: monthSessions.map((s) => ({
         id: s.id,
         date: s.date,
@@ -144,7 +143,6 @@ export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, s
       spreadsheetId: settings.spreadsheetId,
       targetTab,
       templateTab: 'PAY TEMPLATE',
-      writeKey: settings.gasWriteKey || '',
       entries: monthEntries,
     },
     '記帳同步失敗'

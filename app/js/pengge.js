@@ -285,8 +285,8 @@ function collectManagedAuxIds(liftConfig) {
   return ids;
 }
 
-function makeSessionExercise(lib, setsCount, repsCount, restSec, ruleNote = '') {
-  const weight = lib.isBodyweight ? 0 : (Number(lib.workingWeight) || 0);
+function makeSessionExercise(lib, setsCount, repsCount, restSec, ruleNote = '', workingWeight = 0) {
+  const weight = lib.isBodyweight ? 0 : (Number(workingWeight) || 0);
   return {
     id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     exerciseId: lib.id,
@@ -305,7 +305,7 @@ function makeSessionExercise(lib, setsCount, repsCount, restSec, ruleNote = '') 
   };
 }
 
-function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercisesById) {
+function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercisesById, planWeightsByExId = {}) {
   if (!liftConfig || !stageRule) return builtList;
 
   // 1. Update matching main or variant exercise if present in this training day
@@ -314,12 +314,14 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
     if (liftConfig.mainExerciseId && item.exerciseId === liftConfig.mainExerciseId) {
       const lib = exercisesById[item.exerciseId];
       if (lib) {
+        const w = item.sets?.[0]?.weight ?? planWeightsByExId[item.exerciseId] ?? 0;
         builtList[i] = makeSessionExercise(
           lib,
           stageRule.mainSets,
           stageRule.mainReps,
           item.restSec,
-          stageRule.code
+          stageRule.code,
+          w
         );
       }
     } else if (liftConfig.variantExerciseId && item.exerciseId === liftConfig.variantExerciseId) {
@@ -327,7 +329,8 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
       if (lib) {
         const sets = phase === 'peaking' ? 5 : stageRule.mainSets;
         const reps = phase === 'peaking' ? 5 : stageRule.mainReps;
-        builtList[i] = makeSessionExercise(lib, sets, reps, item.restSec, stageRule.code);
+        const w = item.sets?.[0]?.weight ?? planWeightsByExId[item.exerciseId] ?? 0;
+        builtList[i] = makeSessionExercise(lib, sets, reps, item.restSec, stageRule.code, w);
       }
     }
   }
@@ -371,12 +374,14 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
 
     if (existingIdx >= 0) {
       const prev = builtList[existingIdx];
+      const w = prev.sets?.[0]?.weight ?? planWeightsByExId[spec.exerciseId] ?? 0;
       builtList[existingIdx] = makeSessionExercise(
         lib,
         setsCount,
         prev.targetReps || lib.defaultReps || 10,
         prev.restSec || lib.defaultRestSec || 90,
-        tag
+        tag,
+        w
       );
     } else {
       const injected = makeSessionExercise(
@@ -384,7 +389,8 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
         setsCount,
         lib.defaultReps || 10,
         lib.defaultRestSec || 90,
-        tag
+        tag,
+        planWeightsByExId[spec.exerciseId] || 0
       );
       builtList.splice(findInsertPos(), 0, injected);
     }
@@ -393,7 +399,13 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
   return builtList;
 }
 
-export function buildWorkoutFromTemplate(template, exercisesById, rules, cycleSelection) {
+export function buildWorkoutFromTemplate(
+  template,
+  exercisesById,
+  rules,
+  cycleSelection,
+  planWeightsByExId = {}
+) {
   let built = [];
   for (const item of template?.items || []) {
     const lib =
@@ -404,20 +416,24 @@ export function buildWorkoutFromTemplate(template, exercisesById, rules, cycleSe
             name: item.name,
             category: item.category || 'aux',
             isBodyweight: !!item.isBodyweight,
-            workingWeight: Number(item.workingWeight) || 0,
             defaultSets: Number(item.sets) || 3,
             defaultReps: Number(item.reps) || 8,
             defaultRestSec: Number(item.restSec) || 120,
           }
         : null);
     if (!lib) continue;
+    const weight =
+      item.workingWeight !== undefined && item.workingWeight !== null && item.workingWeight !== ''
+        ? Number(item.workingWeight) || 0
+        : Number(planWeightsByExId[item.exerciseId]) || 0;
     built.push(
       makeSessionExercise(
         lib,
         Number(item.sets) || Number(lib.defaultSets) || 3,
         Number(item.reps) || Number(lib.defaultReps) || 8,
         item.restSec || lib.defaultRestSec || 120,
-        ''
+        '',
+        weight
       )
     );
   }
@@ -426,10 +442,26 @@ export function buildWorkoutFromTemplate(template, exercisesById, rules, cycleSe
   const sqRule = findRule(rules, 'SQ', cycleSelection?.sqPhase, cycleSelection?.sqStageId);
 
   if (bpRule) {
-    built = applyLiftRule(built, rules.BP, cycleSelection.bpPhase, bpRule, template.id, exercisesById);
+    built = applyLiftRule(
+      built,
+      rules.BP,
+      cycleSelection.bpPhase,
+      bpRule,
+      template.id,
+      exercisesById,
+      planWeightsByExId
+    );
   }
   if (sqRule) {
-    built = applyLiftRule(built, rules.SQ, cycleSelection.sqPhase, sqRule, template.id, exercisesById);
+    built = applyLiftRule(
+      built,
+      rules.SQ,
+      cycleSelection.sqPhase,
+      sqRule,
+      template.id,
+      exercisesById,
+      planWeightsByExId
+    );
   }
 
   return built;

@@ -1,11 +1,12 @@
 /**
  * Seed Data — Standalone Clean App Defaults
- * - Keeps the user's Push/Pull split and 23-exercise library as the built-in default packs
+ * - Exercise Library (動作庫) is WEIGHT-FREE: stores name, category, bodyweight flag, default sets×reps & rest
+ * - Plan Packs (課表方案) own working weights so weights can evolve per plan without polluting the library
  * - Ships with NO historical FIT/PAY logs (clean slate)
- * - Exports legacy v4 seed IDs so upgrading users have sample logs cleanly stripped
  */
 
-export const STORAGE_KEY = 'fitapp_state_v5';
+export const STORAGE_KEY = 'fitapp_state_v6';
+export const LEGACY_V5_STORAGE_KEY = 'fitapp_state_v5';
 export const LEGACY_STORAGE_KEY = 'fitapp_state_v4';
 
 export const LEGACY_SEED_SESSION_IDS = new Set([
@@ -35,6 +36,20 @@ export const LEGACY_SEED_PAY_IDS = new Set([
   'pay_2026_12_08',
 ]);
 
+// Legacy short names -> canonical exerciseId (for pulling older Google Sheets cleanly)
+export const EXERCISE_NAME_ALIASES = {
+  '臥推': 'ex_bench',
+  '深蹲': 'ex_squat',
+  '傳統硬拉': 'ex_deadlift',
+  '反握划船': 'ex_row_sup',
+  '正握划船': 'ex_row_pro',
+  '窄推': 'ex_cgbp',
+  '暫停深蹲': 'ex_pause_sq',
+  '上斜臥推': 'ex_inc_bench',
+  '夾胸': 'ex_fly',
+  '肩屈彎舉': 'ex_flex_curl',
+};
+
 export const CATEGORY_META = {
   main: { id: 'main', label: '主項', short: '主', color: '#738BFF', bg: 'rgba(115, 139, 255, 0.16)' },
   variant: { id: 'variant', label: '變式', short: '變', color: '#38BDF8', bg: 'rgba(56, 189, 248, 0.16)' },
@@ -59,50 +74,51 @@ export const DAY_COLORS = {
   'PULL B': '#38BDF8',
 };
 
+// Pure weight-free Exercise Library (name, category, defaultSets, defaultReps, defaultRestSec, isBodyweight)
 export const INITIAL_EXERCISES = [
   // 主項
-  { id: 'ex_bench', name: '臥推', category: 'main', defaultSets: 5, defaultReps: 5, workingWeight: 47.5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_squat', name: '深蹲', category: 'main', defaultSets: 6, defaultReps: 6, workingWeight: 60.0, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_deadlift', name: '傳統硬拉', category: 'main', defaultSets: 3, defaultReps: 5, workingWeight: 75.0, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_ohp', name: '實力推', category: 'main', defaultSets: 4, defaultReps: 7, workingWeight: 22.5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_row_sup', name: '反握划船', category: 'main', defaultSets: 5, defaultReps: 8, workingWeight: 60.0, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_pullup_pro', name: '正握引體', category: 'main', defaultSets: 5, defaultReps: 6, workingWeight: 0, defaultRestSec: 180, isBodyweight: true },
+  { id: 'ex_bench', name: '槓鈴臥推', category: 'main', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_squat', name: '槓鈴深蹲', category: 'main', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_deadlift', name: '傳統槓鈴硬拉', category: 'main', defaultSets: 3, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_ohp', name: '實力推', category: 'main', defaultSets: 4, defaultReps: 10, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_row_sup', name: '反握槓鈴划船', category: 'main', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_pullup_pro', name: '正握引體', category: 'main', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
 
   // 變式
-  { id: 'ex_cgbp', name: '窄推', category: 'variant', defaultSets: 5, defaultReps: 5, workingWeight: 45.0, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_pause_sq', name: '暫停深蹲', category: 'variant', defaultSets: 6, defaultReps: 6, workingWeight: 57.5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_rdl', name: 'RDL', category: 'variant', defaultSets: 3, defaultReps: 8, workingWeight: 67.5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_row_pro', name: '正握划船', category: 'variant', defaultSets: 5, defaultReps: 8, workingWeight: 52.5, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_pullup_neu', name: '對握引體', category: 'variant', defaultSets: 5, defaultReps: 5, workingWeight: 0, defaultRestSec: 180, isBodyweight: true },
+  { id: 'ex_cgbp', name: '窄距槓鈴臥推', category: 'variant', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_pause_sq', name: '暫停槓鈴深蹲', category: 'variant', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_rdl', name: 'RDL', category: 'variant', defaultSets: 3, defaultReps: 8, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_row_pro', name: '正握槓鈴划船', category: 'variant', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_pullup_neu', name: '對握引體', category: 'variant', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
 
   // 輔項
-  { id: 'ex_inc_bench', name: '上斜臥推', category: 'aux', defaultSets: 3, defaultReps: 10, workingWeight: 15.0, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_fly', name: '夾胸', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 25.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_bulgarian', name: '保加利亞蹲', category: 'aux', defaultSets: 2, defaultReps: 10, workingWeight: 12.5, defaultRestSec: 120, isBodyweight: false },
-  { id: 'ex_leg_ext', name: '腿屈伸', category: 'aux', defaultSets: 2, defaultReps: 12, workingWeight: 35.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_lat_raise', name: '側平舉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 7.5, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_oh_tri', name: '過頭臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 15.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_kickback', name: '俯身臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 15.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_sa_pulldown', name: '單臂下拉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 20.0, defaultRestSec: 60, isBodyweight: false },
-  { id: 'ex_lat_pulldown', name: '高位下拉', category: 'aux', defaultSets: 4, defaultReps: 12, workingWeight: 40.0, defaultRestSec: 120, isBodyweight: false },
-  { id: 'ex_rear_delt', name: '後束飛鳥', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 20.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_ext_curl', name: '肩伸彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 10.0, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_flex_curl', name: '肩屈彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 10.0, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_inc_bench', name: '上斜啞鈴臥推', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_fly', name: '龍門架夾胸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_bulgarian', name: '保加利亞蹲', category: 'aux', defaultSets: 2, defaultReps: 10, defaultRestSec: 120, isBodyweight: false },
+  { id: 'ex_leg_ext', name: '腿屈伸', category: 'aux', defaultSets: 2, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_lat_raise', name: '側平舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_oh_tri', name: '過頭臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_kickback', name: '俯身臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_sa_pulldown', name: '單臂下拉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 60, isBodyweight: false },
+  { id: 'ex_lat_pulldown', name: '高位下拉', category: 'aux', defaultSets: 4, defaultReps: 12, defaultRestSec: 120, isBodyweight: false },
+  { id: 'ex_rear_delt', name: '後束飛鳥', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_ext_curl', name: '肩伸彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_flex_curl', name: '單手肩屈彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
 ];
 
-// Default training menu (decoupled from dynamic rules & exercise library packs)
+// Default training menu — workingWeight lives on each plan item!
 export const INITIAL_TEMPLATES = [
   {
     id: 'PUSH A',
     name: 'PUSH A',
     color: '#738BFF',
     items: [
-      { exerciseId: 'ex_bench', sets: 5, reps: 5, restSec: 180 },
-      { exerciseId: 'ex_squat', sets: 6, reps: 6, restSec: 180 },
-      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180 },
-      { exerciseId: 'ex_inc_bench', sets: 3, reps: 10, restSec: 150 },
-      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90 },
-      { exerciseId: 'ex_oh_tri', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_bench', workingWeight: 47.5, sets: 5, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_squat', workingWeight: 60, sets: 6, reps: 6, restSec: 180 },
+      { exerciseId: 'ex_ohp', workingWeight: 22.5, sets: 4, reps: 10, restSec: 180 },
+      { exerciseId: 'ex_inc_bench', workingWeight: 12.5, sets: 3, reps: 12, restSec: 150 },
+      { exerciseId: 'ex_lat_raise', workingWeight: 7.5, sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_oh_tri', workingWeight: 7.5, sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -110,12 +126,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PULL A',
     color: '#34D399',
     items: [
-      { exerciseId: 'ex_row_sup', sets: 5, reps: 8, restSec: 150 },
-      { exerciseId: 'ex_pullup_neu', sets: 5, reps: 5, restSec: 180 },
-      { exerciseId: 'ex_rdl', sets: 3, reps: 8, restSec: 180 },
-      { exerciseId: 'ex_sa_pulldown', sets: 3, reps: 12, restSec: 60 },
-      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90 },
-      { exerciseId: 'ex_ext_curl', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_row_sup', workingWeight: 60, sets: 5, reps: 8, restSec: 150 },
+      { exerciseId: 'ex_pullup_neu', workingWeight: 0, sets: 5, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_rdl', workingWeight: 67.5, sets: 3, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_sa_pulldown', workingWeight: 15, sets: 3, reps: 12, restSec: 60 },
+      { exerciseId: 'ex_rear_delt', workingWeight: 5, sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_ext_curl', workingWeight: 12.5, sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -123,12 +139,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PUSH B',
     color: '#A78BFA',
     items: [
-      { exerciseId: 'ex_cgbp', sets: 5, reps: 5, restSec: 180 },
-      { exerciseId: 'ex_pause_sq', sets: 6, reps: 6, restSec: 180 },
-      { exerciseId: 'ex_ohp', sets: 4, reps: 8, restSec: 180 },
-      { exerciseId: 'ex_fly', sets: 3, reps: 12, restSec: 90 },
-      { exerciseId: 'ex_lat_raise', sets: 3, reps: 12, restSec: 90 },
-      { exerciseId: 'ex_kickback', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_cgbp', workingWeight: 45, sets: 5, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_pause_sq', workingWeight: 57.5, sets: 6, reps: 6, restSec: 180 },
+      { exerciseId: 'ex_ohp', workingWeight: 22.5, sets: 4, reps: 10, restSec: 180 },
+      { exerciseId: 'ex_fly', workingWeight: 10, sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_lat_raise', workingWeight: 7.5, sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_kickback', workingWeight: 5, sets: 3, reps: 12, restSec: 90 },
     ],
   },
   {
@@ -136,12 +152,12 @@ export const INITIAL_TEMPLATES = [
     name: 'PULL B',
     color: '#38BDF8',
     items: [
-      { exerciseId: 'ex_pullup_pro', sets: 5, reps: 6, restSec: 180 },
-      { exerciseId: 'ex_row_pro', sets: 5, reps: 8, restSec: 150 },
-      { exerciseId: 'ex_deadlift', sets: 3, reps: 5, restSec: 180 },
-      { exerciseId: 'ex_lat_pulldown', sets: 4, reps: 12, restSec: 120 },
-      { exerciseId: 'ex_rear_delt', sets: 3, reps: 12, restSec: 90 },
-      { exerciseId: 'ex_flex_curl', sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_pullup_pro', workingWeight: 0, sets: 5, reps: 8, restSec: 180 },
+      { exerciseId: 'ex_row_pro', workingWeight: 52.5, sets: 5, reps: 8, restSec: 150 },
+      { exerciseId: 'ex_deadlift', workingWeight: 75, sets: 3, reps: 5, restSec: 180 },
+      { exerciseId: 'ex_lat_pulldown', workingWeight: 40, sets: 4, reps: 12, restSec: 120 },
+      { exerciseId: 'ex_rear_delt', workingWeight: 5, sets: 3, reps: 12, restSec: 90 },
+      { exerciseId: 'ex_flex_curl', workingWeight: 7.5, sets: 3, reps: 12, restSec: 90 },
     ],
   },
 ];
@@ -185,7 +201,6 @@ export const INITIAL_SETTINGS = {
   spreadsheetId: '11BL2etBZADsDvXU2HZIiL7fJqLU7Fcv69_Kfz5LVbRg',
   spreadsheetName: 'Synchronous Training Status',
   gasWebAppUrl: '',
-  gasWriteKey: '',
   readOnlyMode: false,
   autoPullOnLaunch: true,
   lastActiveModule: 'fit',

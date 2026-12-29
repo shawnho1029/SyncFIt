@@ -1,8 +1,10 @@
 import {
   STORAGE_KEY,
+  LEGACY_V5_STORAGE_KEY,
   LEGACY_STORAGE_KEY,
   LEGACY_SEED_SESSION_IDS,
   LEGACY_SEED_PAY_IDS,
+  EXERCISE_NAME_ALIASES,
   CATEGORY_META,
   DAY_COLORS,
   DAY_COLOR_PALETTE,
@@ -73,20 +75,30 @@ function backfillTemplateSnapshots(planPacks, libraryPacks) {
     for (const tpl of p.templates || []) {
       tpl.items = (tpl.items || []).map((item) => {
         const ref = lookup[item.exerciseId];
-        if (!ref) return item;
-        return {
-          ...item,
-          name: item.name || ref.name,
-          category: item.category || ref.category,
-          isBodyweight:
-            typeof item.isBodyweight === 'boolean' ? item.isBodyweight : Boolean(ref.isBodyweight),
-          workingWeight:
-            typeof item.workingWeight === 'number'
-              ? item.workingWeight
-              : Number(ref.workingWeight) || 0,
-        };
+        const next = { ...item };
+        if (ref) {
+          next.name = item.name || ref.name;
+          next.category = item.category || ref.category;
+          next.isBodyweight =
+            typeof item.isBodyweight === 'boolean' ? item.isBodyweight : Boolean(ref.isBodyweight);
+          if (typeof next.workingWeight !== 'number') {
+            next.workingWeight = Number(ref.workingWeight) || 0;
+          }
+        } else if (typeof next.workingWeight !== 'number') {
+          next.workingWeight = Number(item.workingWeight) || 0;
+        }
+        return next;
       });
     }
+  }
+  // Keep Exercise Library strictly weight-free
+  for (const pack of libraryPacks || []) {
+    pack.exercises = (pack.exercises || []).map((ex) => {
+      if (!ex || !('workingWeight' in ex)) return ex;
+      const copy = { ...ex };
+      delete copy.workingWeight;
+      return copy;
+    });
   }
 }
 
@@ -145,6 +157,9 @@ function normalizeState(parsed = {}) {
   const activeLib = libraryPacks.find((p) => p.id === activeLibraryPackId) || libraryPacks[0];
   const activePlan = planPacks.find((p) => p.id === activePlanPackId) || planPacks[0];
 
+  const cleanSettings = { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) };
+  delete cleanSettings.gasWriteKey;
+
   return {
     libraryPacks,
     activeLibraryPackId: activeLib.id,
@@ -160,7 +175,7 @@ function normalizeState(parsed = {}) {
     payEntries: Array.isArray(parsed.payEntries)
       ? clone(parsed.payEntries)
       : clone(INITIAL_PAY_ENTRIES),
-    settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
+    settings: cleanSettings,
     activeDraft: parsed.activeDraft ? clone(parsed.activeDraft) : null,
   };
 }
@@ -170,6 +185,67 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       return normalizeState(JSON.parse(raw));
+    }
+
+    // Seamless migration from v5: refresh built-in default packs to weight-free library + explicit names/weights, keep all custom packs & real logs
+    const v5Raw = localStorage.getItem(LEGACY_V5_STORAGE_KEY);
+    if (v5Raw) {
+      const v5 = JSON.parse(v5Raw);
+      const nextLibPacks = Array.isArray(v5.libraryPacks)
+        ? clone(v5.libraryPacks).map((p) =>
+            p.id === 'lib_default'
+              ? { ...p, exercises: clone(INITIAL_EXERCISES) }
+              : p
+          )
+        : clone(INITIAL_LIBRARY_PACKS);
+
+      const nextPlanPacks = Array.isArray(v5.planPacks)
+        ? clone(v5.planPacks).map((p) =>
+            p.id === 'plan_default'
+              ? { ...p, templates: clone(INITIAL_TEMPLATES) }
+              : p
+          )
+        : clone(INITIAL_PLAN_PACKS);
+
+      // Migrate custom plan pack item weights from legacy v5 library packs BEFORE stripping
+      const oldLibWeightMap = {};
+      for (const lp of v5.libraryPacks || []) {
+        for (const ex of lp.exercises || []) {
+          if (ex && ex.id && typeof ex.workingWeight === 'number' && oldLibWeightMap[ex.id] === undefined) {
+            oldLibWeightMap[ex.id] = ex.workingWeight;
+          }
+        }
+      }
+      for (const pp of nextPlanPacks) {
+        if (pp.id === 'plan_default') continue;
+        for (const tpl of pp.templates || []) {
+          for (const item of tpl.items || []) {
+            if (typeof item.workingWeight !== 'number') {
+              item.workingWeight = oldLibWeightMap[item.exerciseId] || 0;
+            }
+          }
+        }
+      }
+
+      const migrated = normalizeState({
+        ...v5,
+        libraryPacks: nextLibPacks,
+        planPacks: nextPlanPacks,
+      });
+
+      const draftHasDoneSet = (migrated.activeDraft?.exercises || []).some((ex) =>
+        (ex.sets || []).some((s) => s.done)
+      );
+      if (!migrated.activeDraft?.editingSessionId && !draftHasDoneSet) {
+        migrated.activeDraft = null;
+      }
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      } catch {
+        // Ignore storage write errors
+      }
+      return migrated;
     }
 
     // One-time seamless migration from legacy v4: strip sample logs, keep user settings & real data
@@ -191,6 +267,8 @@ function loadState() {
 
       const migrated = normalizeState({
         ...legacy,
+        libraryPacks: clone(INITIAL_LIBRARY_PACKS),
+        planPacks: clone(INITIAL_PLAN_PACKS),
         sessions: cleanedSessions,
         payEntries: cleanedPay,
         activeDraft: cleanedDraft,
@@ -297,6 +375,19 @@ function formatShortDayLabel(dayType) {
   return s.length > 4 ? s.slice(0, 4) : s;
 }
 
+function getPlanWeightsByExId() {
+  const map = {};
+  for (const tpl of state.templates || []) {
+    for (const item of tpl.items || []) {
+      const w = Number(item.workingWeight) || 0;
+      if (item.exerciseId && w > 0 && map[item.exerciseId] === undefined) {
+        map[item.exerciseId] = w;
+      }
+    }
+  }
+  return map;
+}
+
 function createDraftForDay(dayType, date = todayISO(), week = state.settings.currentWeek, cycleSelection = null) {
   const tpl = state.templates.find((t) => t.id === dayType) || state.templates[0];
   const sel = cycleSelection || {
@@ -306,7 +397,13 @@ function createDraftForDay(dayType, date = todayISO(), week = state.settings.cur
     sqStageId: 'SQ1',
   };
   const exercises = tpl
-    ? buildWorkoutFromTemplate(tpl, getExercisesById(), state.penggeRules, sel)
+    ? buildWorkoutFromTemplate(
+        tpl,
+        getExercisesById(),
+        state.penggeRules,
+        sel,
+        getPlanWeightsByExId()
+      )
     : [];
   return {
     editingSessionId: null,
@@ -726,7 +823,7 @@ function renderTrainView() {
       const allDone = ex.sets.length > 0 && exDoneCount === ex.sets.length;
       const isCollapsed = ui.collapsedWorkoutIds.has(ex.id);
       const lib = exLibById[ex.exerciseId];
-      const baseWeight = Number(lib?.workingWeight) || Number(ex.sets[0]?.weight) || 0;
+      const baseWeight = Number(ex.sets[0]?.weight) || Number(getPlanWeightsByExId()[ex.exerciseId]) || 0;
       const baseSets = Number(lib?.defaultSets) || ex.sets.length;
       const baseReps = Number(lib?.defaultReps) || Number(ex.sets[0]?.reps) || ex.targetReps || 5;
       const metrics = calculateMetrics(baseWeight, baseSets, baseReps, state.settings.plateStep);
@@ -931,7 +1028,8 @@ function applyCycleAndRebuildDraft() {
     tpl,
     getExercisesById(),
     state.penggeRules,
-    draft.cycleSelection
+    draft.cycleSelection,
+    getPlanWeightsByExId()
   );
   saveState();
   renderMain();
@@ -1118,6 +1216,7 @@ function bindTrainEvents() {
 
   document.getElementById('btnAddWorkoutEx').addEventListener('click', () => {
     openCategoryExercisePicker((libEx) => {
+      const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || 0;
       draft.exercises.push({
         id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         exerciseId: libEx.id,
@@ -1129,7 +1228,7 @@ function bindTrainEvents() {
         targetReps: libEx.defaultReps || 8,
         ruleNote: '',
         sets: Array.from({ length: libEx.defaultSets || 3 }, () => ({
-          weight: libEx.isBodyweight ? 0 : libEx.workingWeight || 0,
+          weight: initW,
           reps: libEx.defaultReps || 8,
           done: false,
         })),
@@ -1180,15 +1279,6 @@ function persistActiveDraftToSessions() {
     state.sessions.push(sessionObj);
   }
   draft.editingSessionId = sessionObj.id;
-
-  const byId = getExercisesById();
-  for (const ex of sessionObj.exercises) {
-    const lib = byId[ex.exerciseId];
-    if (lib && !lib.isBodyweight) {
-      const maxW = Math.max(...ex.sets.map((s) => Number(s.weight) || 0));
-      if (maxW > 0) lib.workingWeight = maxW;
-    }
-  }
 
   ui.calSelectedDate = sessionObj.date;
   const [y, m] = sessionObj.date.split('-').map(Number);
@@ -1303,11 +1393,12 @@ function mergePulledFitSessions(pulledSessions) {
   if (!Array.isArray(pulledSessions) || pulledSessions.length === 0) return 0;
 
   const exByName = {};
+  const exById = {};
   for (const ex of state.exercises) {
     exByName[ex.name.trim().toLowerCase()] = ex;
+    exById[ex.id] = ex;
   }
 
-  // Process chronologically ascending so the latest session's weight wins in Exercise Library
   const ordered = [...pulledSessions].sort((a, b) =>
     (a?.date || '') > (b?.date || '') ? 1 : (a?.date || '') < (b?.date || '') ? -1 : 0
   );
@@ -1322,19 +1413,13 @@ function mergePulledFitSessions(pulledSessions) {
     if (!raw || !raw.date) continue;
     const mappedExercises = (raw.exercises || []).map((rx, idx) => {
       const cleanName = String(rx.name || '').trim();
-      const matched = exByName[cleanName.toLowerCase()];
+      const aliasId = EXERCISE_NAME_ALIASES[cleanName];
+      const matched = exByName[cleanName.toLowerCase()] || (aliasId ? exById[aliasId] : null);
       const sets = (rx.sets || []).map((st) => ({
         weight: Number(st.weight) || 0,
         reps: Number(st.reps) || 0,
         done: true,
       }));
-      // Sync latest working weight back to matching active Exercise Library item
-      if (matched && !matched.isBodyweight && sets.length > 0) {
-        const maxW = Math.max(...sets.map((s) => Number(s.weight) || 0));
-        if (maxW > 0) {
-          matched.workingWeight = maxW;
-        }
-      }
       return {
         id: `pull_${raw.date}_${idx}_${Date.now()}`,
         exerciseId: matched ? matched.id : `sheet_${cleanName.toLowerCase().replace(/\s+/g, '_')}`,
@@ -1529,7 +1614,7 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {})
           <div class="pick-row" data-ex-id="${ex.id}">
             <strong>${escapeHtml(ex.name)}</strong>
             <span class="tabular" style="font-size:12.5px;color:var(--text-dim);">
-              ${ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`} · ${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
+              ${ex.isBodyweight ? '徒手 · ' : ''}${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
             </span>
           </div>`
                 )
@@ -1600,6 +1685,7 @@ function openEditWorkoutExSheet(exIdx) {
       });
       body.querySelector('#btnSwapToAnother').addEventListener('click', () => {
         openCategoryExercisePicker((libEx) => {
+          const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || 0;
           state.activeDraft.exercises[exIdx] = {
             ...ex,
             exerciseId: libEx.id,
@@ -1608,7 +1694,7 @@ function openEditWorkoutExSheet(exIdx) {
             isBodyweight: !!libEx.isBodyweight,
             restSec: libEx.defaultRestSec || 120,
             sets: Array.from({ length: libEx.defaultSets || 3 }, () => ({
-              weight: libEx.isBodyweight ? 0 : libEx.workingWeight || 0,
+              weight: initW,
               reps: libEx.defaultReps || 8,
               done: false,
             })),
@@ -2011,7 +2097,9 @@ function buildTemplateEditorHtml() {
     sqPhase: ui.planSimSqPhase,
     sqStageId: ui.planSimSqStage,
   };
-  const simBuilt = tpl ? buildWorkoutFromTemplate(tpl, byId, state.penggeRules, simSel) : [];
+  const simBuilt = tpl
+    ? buildWorkoutFromTemplate(tpl, byId, state.penggeRules, simSel, getPlanWeightsByExId())
+    : [];
   const simSets = simBuilt.reduce((a, x) => a + x.sets.length, 0);
   const baseSets = (tpl?.items || []).reduce((a, x) => a + (Number(x.sets) || 0), 0);
 
@@ -2025,11 +2113,17 @@ function buildTemplateEditorHtml() {
                 ? {
                     name: item.name,
                     category: item.category || 'aux',
+                    isBodyweight: Boolean(item.isBodyweight),
                     defaultRestSec: item.restSec || 120,
                   }
                 : null);
             if (!lib) return '';
             const cat = CATEGORY_META[lib.category] || CATEGORY_META.aux;
+            const weightLabel = lib.isBodyweight
+              ? '徒手'
+              : Number(item.workingWeight) > 0
+                ? `${formatKg(item.workingWeight)}kg`
+                : '未設重量';
             return `
         <div class="plan-item-card" data-drag-idx="${idx}">
           <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
@@ -2039,6 +2133,8 @@ function buildTemplateEditorHtml() {
               <strong>${escapeHtml(lib.name)}</strong>
             </div>
             <div class="plan-item-meta tabular">
+              <span style="color:${!lib.isBodyweight && !(Number(item.workingWeight) > 0) ? 'var(--amber)' : 'inherit'};">${weightLabel}</span>
+              <span>·</span>
               <span>${item.sets}×${item.reps}</span>
               <span>·</span>
               <span>休 ${formatShortMS(item.restSec || lib.defaultRestSec)}</span>
@@ -2385,59 +2481,158 @@ function bindTemplateEditorEvents() {
     });
   });
 
+  function openPlanItemEditorSheet({ title, isBodyweight, initial, confirmLabel = '儲存', onSave }) {
+    const initW = Number(initial.workingWeight) || 0;
+    const initSets = Math.max(1, Number(initial.sets) || 3);
+    const initReps = Math.max(1, Number(initial.reps) || 8);
+    const initRest = Math.max(15, Number(initial.restSec) || 120);
+
+    openSheet(
+      title || '編輯動作',
+      `
+        ${
+          isBodyweight
+            ? `<div style="font-size:12.5px;color:var(--text-dim);margin-bottom:10px;">徒手動作（不需設定重量）</div>`
+            : `<div class="field-group">
+                <label class="field-label">訓練重量 (kg)</label>
+                <input type="number" id="tplItemWeight" step="0.5" min="0" placeholder="請輸入重量" value="${initW > 0 ? initW : ''}" />
+              </div>`
+        }
+        <div class="field-row">
+          <div>
+            <label class="field-label">組數</label>
+            <input type="number" id="tplItemSets" min="1" max="15" value="${initSets}" />
+          </div>
+          <div>
+            <label class="field-label">次數</label>
+            <input type="number" id="tplItemReps" min="1" max="30" value="${initReps}" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label">組休（秒）</label>
+          <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${initRest}" />
+        </div>
+        ${isBodyweight ? '' : `<div id="tplItemWarmupPreview" style="margin-bottom:10px;"></div>`}
+        <button class="btn btn-primary btn-block" id="btnSaveTplItem">${escapeHtml(confirmLabel)}</button>
+      `,
+      (body) => {
+        const wInput = body.querySelector('#tplItemWeight');
+        const sInput = body.querySelector('#tplItemSets');
+        const rInput = body.querySelector('#tplItemReps');
+        const restInput = body.querySelector('#tplItemRest');
+        const previewEl = body.querySelector('#tplItemWarmupPreview');
+
+        function renderPreview() {
+          if (!previewEl || !wInput) return;
+          const w = Number(wInput.value) || 0;
+          const sets = Math.max(1, Number(sInput.value) || 3);
+          const reps = Math.max(1, Number(rInput.value) || 8);
+          if (w <= 0) {
+            previewEl.innerHTML = '';
+            return;
+          }
+          const metrics = calculateMetrics(w, sets, reps, state.settings.plateStep);
+          if (!metrics.e1rm) {
+            previewEl.innerHTML = '';
+            return;
+          }
+          previewEl.innerHTML = `
+            <div class="lib-metrics-bar tabular" style="margin-top:0;">
+              <div class="lib-metric">
+                <div class="lib-metric-k">單組 %</div>
+                <div class="lib-metric-v">${formatPct(metrics.singlePct)}</div>
+              </div>
+              <div class="lib-metric">
+                <div class="lib-metric-k">多組 %</div>
+                <div class="lib-metric-v" style="color:var(--cyan);">${formatPct(metrics.multiPct)}</div>
+              </div>
+              <div class="lib-metric">
+                <div class="lib-metric-k">預估 1RM</div>
+                <div class="lib-metric-v" style="color:var(--accent);">${formatKg(metrics.e1rm)}</div>
+              </div>
+            </div>
+          `;
+        }
+
+        if (wInput) {
+          renderPreview();
+          wInput.addEventListener('input', renderPreview);
+          sInput.addEventListener('input', renderPreview);
+          rInput.addEventListener('input', renderPreview);
+          if (!initW) {
+            setTimeout(() => wInput.focus(), 80);
+          }
+        }
+
+        body.querySelector('#btnSaveTplItem').addEventListener('click', () => {
+          onSave({
+            workingWeight: isBodyweight ? 0 : Math.max(0, Number(wInput?.value) || 0),
+            sets: Math.max(1, Number(sInput.value) || 3),
+            reps: Math.max(1, Number(rInput.value) || 8),
+            restSec: Math.max(15, Number(restInput.value) || 120),
+          });
+        });
+      }
+    );
+  }
+
   mainView.querySelectorAll('[data-tpl-edit]').forEach((b) => {
     b.addEventListener('click', () => {
       const idx = Number(b.dataset.tplEdit);
       const item = tpl.items[idx];
       const lib = getExercisesById()[item.exerciseId] || item;
-      openSheet(
-        lib?.name || '編輯',
-        `
-          <div class="field-row">
-            <div>
-              <label class="field-label">組數</label>
-              <input type="number" id="tplItemSets" min="1" max="12" value="${item.sets}" />
-            </div>
-            <div>
-              <label class="field-label">次數</label>
-              <input type="number" id="tplItemReps" min="1" max="30" value="${item.reps}" />
-            </div>
-          </div>
-          <div class="field-group">
-            <label class="field-label">組休（秒）</label>
-            <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${item.restSec || lib?.defaultRestSec || 120}" />
-          </div>
-          <button class="btn btn-primary btn-block" id="btnSaveTplItem">儲存</button>
-        `,
-        (body) => {
-          body.querySelector('#btnSaveTplItem').addEventListener('click', () => {
-            item.sets = Math.max(1, Number(body.querySelector('#tplItemSets').value) || 3);
-            item.reps = Math.max(1, Number(body.querySelector('#tplItemReps').value) || 8);
-            item.restSec = Math.max(15, Number(body.querySelector('#tplItemRest').value) || 120);
-            saveState();
-            closeSheet();
-            renderMain();
-          });
-        }
-      );
+      openPlanItemEditorSheet({
+        title: lib?.name || '編輯',
+        isBodyweight: Boolean(lib?.isBodyweight),
+        initial: {
+          workingWeight: item.workingWeight || 0,
+          sets: item.sets,
+          reps: item.reps,
+          restSec: item.restSec || lib?.defaultRestSec || 120,
+        },
+        confirmLabel: '儲存',
+        onSave(vals) {
+          item.workingWeight = vals.workingWeight;
+          item.sets = vals.sets;
+          item.reps = vals.reps;
+          item.restSec = vals.restSec;
+          saveState();
+          closeSheet();
+          renderMain();
+        },
+      });
     });
   });
 
   document.getElementById('btnAddTplItem').addEventListener('click', () => {
     openCategoryExercisePicker((libEx) => {
-      tpl.items.push({
-        exerciseId: libEx.id,
-        name: libEx.name,
-        category: libEx.category,
+      openPlanItemEditorSheet({
+        title: libEx.name,
         isBodyweight: Boolean(libEx.isBodyweight),
-        workingWeight: Number(libEx.workingWeight) || 0,
-        sets: libEx.defaultSets || 3,
-        reps: libEx.defaultReps || 8,
-        restSec: libEx.defaultRestSec || 120,
+        initial: {
+          workingWeight: 0,
+          sets: libEx.defaultSets || 3,
+          reps: libEx.defaultReps || 8,
+          restSec: libEx.defaultRestSec || 120,
+        },
+        confirmLabel: '加入課表',
+        onSave(vals) {
+          tpl.items.push({
+            exerciseId: libEx.id,
+            name: libEx.name,
+            category: libEx.category,
+            isBodyweight: Boolean(libEx.isBodyweight),
+            workingWeight: vals.workingWeight,
+            sets: vals.sets,
+            reps: vals.reps,
+            restSec: vals.restSec,
+          });
+          saveState();
+          closeSheet();
+          renderMain();
+          showToast(`已加入 ${libEx.name}`);
+        },
       });
-      saveState();
-      closeSheet();
-      renderMain();
     });
   });
 
@@ -3054,50 +3249,30 @@ function renderLibraryView() {
           .map((ex, idx) => {
             const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
             const expanded = ui.expandedLibIds.has(ex.id);
-            const weightText = ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`;
+            const typeLabel = ex.isBodyweight ? '徒手' : '負重';
 
             let detailHtml = '';
             if (expanded) {
-              const metrics = calculateMetrics(
-                ex.workingWeight,
-                ex.defaultSets,
-                ex.defaultReps,
-                state.settings.plateStep
-              );
               detailHtml = `
           <div class="lib-detail-pane" data-no-drag>
-            ${
-              !ex.isBodyweight && metrics.e1rm
-                ? `
-                  <div class="lib-metrics-bar tabular" style="margin-top:0;">
-                    <div class="lib-metric">
-                      <div class="lib-metric-k">單組 %</div>
-                      <div class="lib-metric-v">${formatPct(metrics.singlePct)}</div>
-                    </div>
-                    <div class="lib-metric">
-                      <div class="lib-metric-k">多組 %</div>
-                      <div class="lib-metric-v" style="color:var(--cyan);">${formatPct(metrics.multiPct)}</div>
-                    </div>
-                    <div class="lib-metric">
-                      <div class="lib-metric-k">1RM</div>
-                      <div class="lib-metric-v" style="color:var(--accent);">${formatKg(metrics.e1rm)}</div>
-                    </div>
-                  </div>
-                  <div class="lib-warmups tabular">
-                    ${metrics.warmups
-                      .map(
-                        (w) => `
-                        <div class="lib-wu-pill">
-                          <small>${w.pct}</small>
-                          <strong>${formatKg(w.weight)} kg</strong>
-                        </div>`
-                      )
-                      .join('')}
-                  </div>
-                `
-                : `<div style="font-size:12.5px;color:var(--text-dim);margin-bottom:8px;">徒手動作</div>`
-            }
-            <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+            <div class="lib-metrics-bar tabular" style="margin-top:0;">
+              <div class="lib-metric">
+                <div class="lib-metric-k">類型</div>
+                <div class="lib-metric-v">${typeLabel}</div>
+              </div>
+              <div class="lib-metric">
+                <div class="lib-metric-k">預設組次</div>
+                <div class="lib-metric-v" style="color:var(--cyan);">${ex.defaultSets}×${ex.defaultReps}</div>
+              </div>
+              <div class="lib-metric">
+                <div class="lib-metric-k">預設組休</div>
+                <div class="lib-metric-v" style="color:var(--accent);">${formatShortMS(ex.defaultRestSec)}</div>
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-dim);margin-top:8px;">
+              重量於「課表」中設定，不固定綁定在動作庫。
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:8px;">
               <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">${ICONS.edit(13)} 編輯</button>
             </div>
           </div>
@@ -3113,7 +3288,7 @@ function renderLibraryView() {
               <strong style="font-size:15.5px;">${escapeHtml(ex.name)}</strong>
             </div>
             <div class="lib-summary-right tabular">
-              <span><strong style="color:var(--text);">${weightText}</strong> · ${ex.defaultSets}×${ex.defaultReps}</span>
+              <span>${ex.isBodyweight ? '徒手 · ' : ''}<strong style="color:var(--text);">${ex.defaultSets}×${ex.defaultReps}</strong></span>
               <span class="badge badge-unsync">${ICONS.hourglass(11)} ${formatShortMS(ex.defaultRestSec)}</span>
             </div>
           </div>
@@ -3208,7 +3383,6 @@ function openExerciseFormSheet(ex) {
     category: 'main',
     defaultSets: 5,
     defaultReps: 5,
-    workingWeight: 40,
     defaultRestSec: 180,
     isBodyweight: false,
   };
@@ -3230,32 +3404,29 @@ function openExerciseFormSheet(ex) {
           </select>
         </div>
         <div>
-          <label class="field-label">組休（秒）</label>
-          <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
-        </div>
-      </div>
-      <div class="field-row">
-        <div>
-          <label class="field-label">組數</label>
-          <input type="number" id="exFormSets" min="1" max="15" value="${data.defaultSets}" />
-        </div>
-        <div>
-          <label class="field-label">次數</label>
-          <input type="number" id="exFormReps" min="1" max="30" value="${data.defaultReps}" />
-        </div>
-      </div>
-      <div class="field-row">
-        <div>
-          <label class="field-label">重量 (kg)</label>
-          <input type="number" id="exFormWeight" step="0.5" min="0" value="${data.workingWeight}" />
-        </div>
-        <div>
           <label class="field-label">負重</label>
           <select id="exFormBw">
             <option value="0" ${!data.isBodyweight ? 'selected' : ''}>負重</option>
             <option value="1" ${data.isBodyweight ? 'selected' : ''}>徒手</option>
           </select>
         </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">預設組數</label>
+          <input type="number" id="exFormSets" min="1" max="15" value="${data.defaultSets}" />
+        </div>
+        <div>
+          <label class="field-label">預設次數</label>
+          <input type="number" id="exFormReps" min="1" max="30" value="${data.defaultReps}" />
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label">預設組休（秒）</label>
+        <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
+      </div>
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px;">
+        提示：重量會在加入「課表」時填寫，方便隨時依狀態調整。
       </div>
       <div style="display:flex;gap:8px;margin-top:12px;">
         <button class="btn btn-primary" style="flex:1;" id="btnSaveExForm">儲存</button>
@@ -3273,7 +3444,6 @@ function openExerciseFormSheet(ex) {
           defaultRestSec: Math.max(15, Number(body.querySelector('#exFormRest').value) || 120),
           defaultSets: Math.max(1, Number(body.querySelector('#exFormSets').value) || 3),
           defaultReps: Math.max(1, Number(body.querySelector('#exFormReps').value) || 8),
-          workingWeight: Math.max(0, Number(body.querySelector('#exFormWeight').value) || 0),
           isBodyweight: body.querySelector('#exFormBw').value === '1',
         };
         if (isNew) state.exercises.push(updated);
@@ -4002,14 +4172,6 @@ function renderDrawer() {
         <label class="field-label">Apps Script 網址</label>
         <input type="url" id="drGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(s.gasWebAppUrl || '')}" />
       </div>
-      ${
-        s.readOnlyMode
-          ? ''
-          : `<div class="field-group">
-              <label class="field-label">寫入密鑰（選填，搭配 Code.gs WRITE_KEY）</label>
-              <input type="password" id="drGasWriteKey" placeholder="未設定則留空" value="${escapeHtml(s.gasWriteKey || '')}" />
-            </div>`
-      }
       <label class="switch-row" style="cursor:pointer;padding-top:2px;">
         <span>開啟時自動拉取本月 (FIT + PAY)</span>
         <input type="checkbox" id="drAutoPull" ${s.autoPullOnLaunch !== false ? 'checked' : ''} style="width:18px;height:18px;" />
@@ -4105,8 +4267,6 @@ function renderDrawer() {
   function persistDrawerSyncInputs() {
     state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
     state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
-    const wkEl = document.getElementById('drGasWriteKey');
-    if (wkEl) state.settings.gasWriteKey = wkEl.value.trim();
     state.settings.autoPullOnLaunch = document.getElementById('drAutoPull').checked;
     state.settings.readOnlyMode = document.getElementById('drReadOnly').checked;
     state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
