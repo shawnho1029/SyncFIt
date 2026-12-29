@@ -1,0 +1,13 @@
+{
+  "name": "syncfit-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SyncFit Android Capacitor shell for cloud APK builds",
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}

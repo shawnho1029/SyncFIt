@@ -1,0 +1,349 @@
+package com.shawnho.syncfit;
+
+import android.Manifest;
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+@CapacitorPlugin(name = "RestAlarm")
+public class RestAlarmPlugin extends Plugin {
+
+    public static final String PREFS_NAME = "syncfit_rest_alarm";
+    public static final String KEY_END_TIME_MS = "endTimeMs";
+    public static final String KEY_LABEL = "label";
+    public static final String KEY_CONTEXT = "contextText";
+    public static final String KEY_SOUND = "enableSound";
+    public static final String KEY_VIBRATE = "enableVibrate";
+    public static final String KEY_IS_RINGING = "isRinging";
+
+    public static final String ACTION_ALARM_FIRED = "com.shawnho.syncfit.ACTION_ALARM_FIRED";
+    public static final String ACTION_STOP_ALARM = "com.shawnho.syncfit.ACTION_STOP_ALARM";
+    public static final String ACTION_CANCEL_TIMER = "com.shawnho.syncfit.ACTION_CANCEL_TIMER";
+
+    public static final String CHANNEL_COUNTDOWN = "syncfit_timer_countdown_v1";
+    public static final String CHANNEL_ALARM = "syncfit_timer_alarm_v1";
+
+    public static final int NOTIF_ID_COUNTDOWN = 1001;
+    public static final int NOTIF_ID_ALARM = 1002;
+    private static final int REQ_ALARM = 2001;
+    private static final int REQ_OPEN_SHOW = 2002;
+    private static final int REQ_CANCEL_ACTION = 2003;
+    private static final int REQ_POST_NOTIF_PERM = 9001;
+
+    @PluginMethod
+    public void requestPermissions(PluginCall call) {
+        Context ctx = getContext();
+        boolean granted = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+            if (!granted && getActivity() != null) {
+                ActivityCompat.requestPermissions(
+                    getActivity(),
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_POST_NOTIF_PERM
+                );
+            }
+        }
+
+        boolean exactAlarmAllowed = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            exactAlarmAllowed = am != null && am.canScheduleExactAlarms();
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        ret.put("exactAlarmAllowed", exactAlarmAllowed);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void schedule(PluginCall call) {
+        Context ctx = getContext();
+        Long endTimeObj = call.getLong("endTimeMs", 0L);
+        long endTimeMs = endTimeObj != null ? endTimeObj : 0L;
+        String label = call.getString("label", "組間休息");
+        if (label == null || label.trim().isEmpty()) {
+            label = "組間休息";
+        }
+        String contextText = call.getString("contextText", "");
+        if (contextText == null) {
+            contextText = "";
+        }
+        boolean enableSound = Boolean.TRUE.equals(call.getBoolean("enableSound", true));
+        boolean enableVibrate = Boolean.TRUE.equals(call.getBoolean("enableVibrate", true));
+
+        if (endTimeMs <= System.currentTimeMillis()) {
+            triggerAlarmInternal(ctx, label, contextText, enableSound, enableVibrate);
+            JSObject ret = new JSObject();
+            ret.put("scheduled", false);
+            ret.put("triggered", true);
+            call.resolve(ret);
+            return;
+        }
+
+        cancelPendingAlarm(ctx);
+        stopAlarmService(ctx);
+
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putLong(KEY_END_TIME_MS, endTimeMs)
+            .putString(KEY_LABEL, label)
+            .putString(KEY_CONTEXT, contextText)
+            .putBoolean(KEY_SOUND, enableSound)
+            .putBoolean(KEY_VIBRATE, enableVibrate)
+            .putBoolean(KEY_IS_RINGING, false)
+            .apply();
+
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            PendingIntent triggerPi = buildAlarmBroadcastIntent(ctx, label, contextText, enableSound, enableVibrate);
+            PendingIntent showPi = buildOpenAppIntent(ctx, REQ_OPEN_SHOW, false);
+            boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
+            if (canExact) {
+                AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(endTimeMs, showPi);
+                am.setAlarmClock(info, triggerPi);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endTimeMs, triggerPi);
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, endTimeMs, triggerPi);
+            }
+        }
+
+        showCountdownNotification(ctx, endTimeMs, label, contextText);
+
+        JSObject ret = new JSObject();
+        ret.put("scheduled", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void triggerNow(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String label = call.getString("label", prefs.getString(KEY_LABEL, "組間休息"));
+        if (label == null || label.trim().isEmpty()) {
+            label = "組間休息";
+        }
+        String contextText = call.getString("contextText", prefs.getString(KEY_CONTEXT, ""));
+        if (contextText == null) {
+            contextText = "";
+        }
+        boolean enableSound = Boolean.TRUE.equals(call.getBoolean("enableSound", prefs.getBoolean(KEY_SOUND, true)));
+        boolean enableVibrate = Boolean.TRUE.equals(call.getBoolean("enableVibrate", prefs.getBoolean(KEY_VIBRATE, true)));
+
+        triggerAlarmInternal(ctx, label, contextText, enableSound, enableVibrate);
+
+        JSObject ret = new JSObject();
+        ret.put("triggered", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        cancelAll(getContext());
+        JSObject ret = new JSObject();
+        ret.put("cancelled", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getState(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean serviceRinging = RestAlarmService.isRinging();
+        boolean prefRinging = prefs.getBoolean(KEY_IS_RINGING, false);
+        if (prefRinging && !serviceRinging) {
+            prefRinging = false;
+            prefs.edit().putBoolean(KEY_IS_RINGING, false).apply();
+        }
+        boolean isRinging = serviceRinging;
+        long endTimeMs = prefs.getLong(KEY_END_TIME_MS, 0L);
+        boolean isScheduled = !isRinging && endTimeMs > System.currentTimeMillis();
+
+        JSObject ret = new JSObject();
+        ret.put("isRinging", isRinging);
+        ret.put("isScheduled", isScheduled);
+        ret.put("endTimeMs", isScheduled ? endTimeMs : 0L);
+        ret.put("label", prefs.getString(KEY_LABEL, "組間休息"));
+        ret.put("contextText", prefs.getString(KEY_CONTEXT, ""));
+        call.resolve(ret);
+    }
+
+    public static void triggerAlarmInternal(
+        Context ctx,
+        String label,
+        String contextText,
+        boolean enableSound,
+        boolean enableVibrate
+    ) {
+        cancelPendingAlarm(ctx);
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_ID_COUNTDOWN);
+
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putLong(KEY_END_TIME_MS, 0L)
+            .putString(KEY_LABEL, label)
+            .putString(KEY_CONTEXT, contextText)
+            .putBoolean(KEY_SOUND, enableSound)
+            .putBoolean(KEY_VIBRATE, enableVibrate)
+            .putBoolean(KEY_IS_RINGING, true)
+            .apply();
+
+        if (!RestAlarmService.isRinging()) {
+            Intent svcIntent = new Intent(ctx, RestAlarmService.class);
+            svcIntent.putExtra(KEY_LABEL, label);
+            svcIntent.putExtra(KEY_CONTEXT, contextText);
+            svcIntent.putExtra(KEY_SOUND, enableSound);
+            svcIntent.putExtra(KEY_VIBRATE, enableVibrate);
+            ContextCompat.startForegroundService(ctx, svcIntent);
+        }
+    }
+
+    public static void cancelAll(Context ctx) {
+        cancelPendingAlarm(ctx);
+        stopAlarmService(ctx);
+        NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
+        nm.cancel(NOTIF_ID_COUNTDOWN);
+        nm.cancel(NOTIF_ID_ALARM);
+
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putLong(KEY_END_TIME_MS, 0L)
+            .putBoolean(KEY_IS_RINGING, false)
+            .apply();
+    }
+
+    private static void cancelPendingAlarm(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            Intent intent = new Intent(ctx, RestAlarmReceiver.class);
+            intent.setAction(ACTION_ALARM_FIRED);
+            PendingIntent pi = PendingIntent.getBroadcast(
+                ctx,
+                REQ_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            am.cancel(pi);
+        }
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_ID_COUNTDOWN);
+    }
+
+    private static void stopAlarmService(Context ctx) {
+        ctx.stopService(new Intent(ctx, RestAlarmService.class));
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_ID_ALARM);
+    }
+
+    private static PendingIntent buildAlarmBroadcastIntent(
+        Context ctx,
+        String label,
+        String contextText,
+        boolean enableSound,
+        boolean enableVibrate
+    ) {
+        Intent intent = new Intent(ctx, RestAlarmReceiver.class);
+        intent.setAction(ACTION_ALARM_FIRED);
+        intent.putExtra(KEY_LABEL, label);
+        intent.putExtra(KEY_CONTEXT, contextText);
+        intent.putExtra(KEY_SOUND, enableSound);
+        intent.putExtra(KEY_VIBRATE, enableVibrate);
+        return PendingIntent.getBroadcast(
+            ctx,
+            REQ_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    public static PendingIntent buildOpenAppIntent(Context ctx, int requestCode, boolean fromAlarm) {
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (fromAlarm) {
+            openIntent.putExtra("from_alarm", true);
+        }
+        return PendingIntent.getActivity(
+            ctx,
+            requestCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static void ensureCountdownChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            NotificationChannel ch = new NotificationChannel(
+                CHANNEL_COUNTDOWN,
+                "組間休息倒數",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            ch.setDescription("顯示正在進行的組間休息倒數計時");
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            ch.setShowBadge(false);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private static void showCountdownNotification(Context ctx, long endTimeMs, String label, String contextText) {
+        ensureCountdownChannel(ctx);
+        NotificationManagerCompat nm = NotificationManagerCompat.from(ctx);
+        if (!nm.areNotificationsEnabled()) {
+            return;
+        }
+
+        Intent cancelIntent = new Intent(ctx, RestAlarmReceiver.class);
+        cancelIntent.setAction(ACTION_CANCEL_TIMER);
+        PendingIntent cancelPi = PendingIntent.getBroadcast(
+            ctx,
+            REQ_CANCEL_ACTION,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        String body = contextText.isEmpty() ? "組間休息倒數中" : contextText;
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_COUNTDOWN)
+            .setSmallIcon(R.drawable.ic_stat_timer)
+            .setContentTitle(label)
+            .setContentText(body)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(true)
+            .setWhen(endTimeMs)
+            .setUsesChronometer(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(buildOpenAppIntent(ctx, REQ_OPEN_SHOW, false))
+            .addAction(0, "結束計時", cancelPi);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder.setChronometerCountDown(true);
+        }
+
+        try {
+            nm.notify(NOTIF_ID_COUNTDOWN, builder.build());
+        } catch (SecurityException ignored) {
+            // Permission may have been revoked between check and notify
+        }
+    }
+}

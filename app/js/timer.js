@@ -6,6 +6,17 @@
  *   (Note: In browser/PWA, Web Audio plays via Android's Media volume stream)
  */
 
+function getNativeAlarm() {
+  try {
+    if (window.Capacitor?.isNativePlatform?.()) {
+      return window.Capacitor.Plugins?.RestAlarm || null;
+    }
+  } catch {
+    // Ignore when not running inside Capacitor
+  }
+  return null;
+}
+
 export class TimerEngine {
   constructor(onTick, onAlarmStart) {
     this.onTick = onTick;
@@ -27,6 +38,69 @@ export class TimerEngine {
   setAlarmOptions(enableSound, enableVibrate) {
     this._soundEnabled = enableSound;
     this._vibrateEnabled = enableVibrate;
+  }
+
+  requestNativePermission() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm) return Promise.resolve();
+    return nativeAlarm.requestPermissions().catch(() => {});
+  }
+
+  async syncFromNative() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm) return;
+    try {
+      const st = await nativeAlarm.getState();
+      if (!st) return;
+      if (st.isRinging) {
+        this._stopLoop();
+        this._stopAlarmLoop();
+        this.status = 'ringing';
+        this.remainingSec = 0;
+        this.endTimeMs = null;
+        if (st.label) this.label = st.label;
+        if (typeof st.contextText === 'string') this.contextText = st.contextText;
+        this.onTick(this.getSnapshot());
+      } else if (st.isScheduled && Number(st.endTimeMs) > Date.now()) {
+        this.endTimeMs = Number(st.endTimeMs);
+        this.remainingSec = Math.max(1, Math.ceil((this.endTimeMs - Date.now()) / 1000));
+        this.totalSec = Math.max(this.totalSec, this.remainingSec);
+        this.status = 'running';
+        if (st.label) this.label = st.label;
+        if (typeof st.contextText === 'string') this.contextText = st.contextText;
+        this._loop();
+        this.onTick(this.getSnapshot());
+      } else if (!st.isRinging && !st.isScheduled && (this.status === 'running' || this.status === 'ringing')) {
+        this._stopLoop();
+        this._stopAlarmLoop();
+        this._releaseWakeLock();
+        this.status = 'idle';
+        this.endTimeMs = null;
+        this.onTick(this.getSnapshot());
+      }
+    } catch {
+      // Ignore bridge errors
+    }
+  }
+
+  _scheduleNative() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm || !this.endTimeMs) return;
+    nativeAlarm
+      .schedule({
+        endTimeMs: this.endTimeMs,
+        label: this.label,
+        contextText: this.contextText,
+        enableSound: this._soundEnabled,
+        enableVibrate: this._vibrateEnabled,
+      })
+      .catch(() => {});
+  }
+
+  _cancelNative() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm) return;
+    nativeAlarm.cancel().catch(() => {});
   }
 
   _ensureAudio() {
@@ -133,6 +207,7 @@ export class TimerEngine {
     this.status = 'running';
     this.endTimeMs = Date.now() + sec * 1000;
     this._acquireWakeLock();
+    this._scheduleNative();
     this._loop();
     this.onTick(this.getSnapshot());
   }
@@ -143,6 +218,7 @@ export class TimerEngine {
     this.status = 'paused';
     this.endTimeMs = null;
     this._stopLoop();
+    this._cancelNative();
     this._releaseWakeLock();
     this.onTick(this.getSnapshot());
   }
@@ -153,6 +229,7 @@ export class TimerEngine {
     this.status = 'running';
     this.endTimeMs = Date.now() + this.remainingSec * 1000;
     this._acquireWakeLock();
+    this._scheduleNative();
     this._loop();
     this.onTick(this.getSnapshot());
   }
@@ -164,6 +241,7 @@ export class TimerEngine {
       this.endTimeMs = Date.now() + nextRemaining * 1000;
       this.remainingSec = nextRemaining;
       this.totalSec = Math.max(this.totalSec, nextRemaining);
+      this._scheduleNative();
     } else if (this.status === 'paused') {
       this.remainingSec = Math.max(1, this.remainingSec + deltaSec);
       this.totalSec = Math.max(this.totalSec, this.remainingSec);
@@ -174,6 +252,7 @@ export class TimerEngine {
   stop() {
     this._stopLoop();
     this._stopAlarmLoop();
+    this._cancelNative();
     this._releaseWakeLock();
     this.status = 'idle';
     this.endTimeMs = null;
@@ -197,7 +276,19 @@ export class TimerEngine {
         this.status = 'ringing';
         this.endTimeMs = null;
         this._stopLoop();
-        this._startAlarmLoop();
+        const nativeAlarm = getNativeAlarm();
+        if (nativeAlarm) {
+          nativeAlarm
+            .triggerNow({
+              label: this.label,
+              contextText: this.contextText,
+              enableSound: this._soundEnabled,
+              enableVibrate: this._vibrateEnabled,
+            })
+            .catch(() => {});
+        } else {
+          this._startAlarmLoop();
+        }
         const snap = this.getSnapshot();
         this.onTick(snap);
         if (this.onAlarmStart) this.onAlarmStart(snap);

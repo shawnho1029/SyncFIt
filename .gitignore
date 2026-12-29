@@ -5,3 +5,8 @@ Thumbs.db
 node_modules/
 .env
 .env.*
+android/
+dist-apk/
+*.jks
+*.keystore
+*.p12

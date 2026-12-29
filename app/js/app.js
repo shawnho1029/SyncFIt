@@ -3092,10 +3092,21 @@ function renderDrawer() {
 }
 
 // ==================== PWA SERVICE WORKER & INIT ====================
-if ('serviceWorker' in navigator) {
+const isNativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
+
+if (!isNativeApp && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
+}
+
+if (isNativeApp) {
+  timer.requestNativePermission();
+  timer.syncFromNative();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) timer.syncFromNative();
+  });
+  window.addEventListener('focus', () => timer.syncFromNative());
 }
 
 renderAll();

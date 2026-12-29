@@ -1,0 +1,14 @@
+{
+  "appId": "com.shawnho.syncfit",
+  "appName": "SyncFit",
+  "webDir": "app",
+  "backgroundColor": "#000000",
+  "android": {
+    "backgroundColor": "#000000",
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "auto"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

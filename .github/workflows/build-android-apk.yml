@@ -1,0 +1,118 @@
+name: Build SyncFit Android APK
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "app/**"
+      - "android-native/**"
+      - "scripts/**"
+      - "capacitor.config.json"
+      - "package.json"
+      - ".github/workflows/build-android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Pillow is available
+        run: |
+          if ! python3 -c "import PIL" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y python3-pil
+          fi
+
+      - name: Install Capacitor dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate Android project
+        run: npx cap add android
+
+      - name: Apply native lock-screen alarm overlay and release signing config
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: node scripts/configure-android.mjs
+
+      - name: Generate Android adaptive and launcher icons
+        run: python3 scripts/generate-android-icons.py
+
+      - name: Sync web assets into Android project
+        run: npx cap sync android
+
+      - name: Decode signing keystore and build release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/syncfit-release.p12"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+          keytool -list -keystore "$KS_PATH" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+          export ANDROID_KEYSTORE_PATH="$KS_PATH"
+          cd android
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Stage APK outputs
+        env:
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/SyncFit.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/SyncFit-v${VERSION_NAME}.apk"
+          ls -lh dist-apk/
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SyncFit-APK-v1.0.${{ github.run_number }}
+          path: dist-apk/SyncFit-v1.0.${{ github.run_number }}.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION_NAME}"
+          NOTES="SyncFit Android APK ${TAG}（含原生鎖屏鬧鐘與組間休息倒數通知）"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-apk/SyncFit.apk "dist-apk/SyncFit-v${VERSION_NAME}.apk" --clobber
+          else
+            gh release create "$TAG" dist-apk/SyncFit.apk "dist-apk/SyncFit-v${VERSION_NAME}.apk" \
+              --title "SyncFit ${TAG}" \
+              --notes "$NOTES" \
+              --latest
+          fi
