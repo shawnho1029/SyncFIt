@@ -552,12 +552,12 @@ input:focus, select:focus, textarea:focus {
 }
 .set-row {
   display: grid;
-  grid-template-columns: 32px 1fr 16px 0.85fr 40px;
-  gap: 6px;
+  grid-template-columns: 24px 1.2fr 12px 0.95fr 36px;
+  gap: 5px;
   align-items: center;
   background: #101013;
   border-radius: 12px;
-  padding: 6px 8px;
+  padding: 6px 6px;
   border: 1px solid transparent;
   transition: border-color 0.15s, background 0.15s;
 }
@@ -572,24 +572,65 @@ input:focus, select:focus, textarea:focus {
   text-align: center;
 }
 .set-input-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+}
+.set-input-field {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
 }
 .set-input {
-  padding: 6px 26px 6px 8px !important;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 22px 6px 6px !important;
   font-size: 14.5px !important;
   font-weight: 700;
   text-align: center;
   border-radius: 9px !important;
   background: var(--surface-2) !important;
+  -moz-appearance: textfield;
+}
+.set-input::-webkit-outer-spin-button,
+.set-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 .set-unit {
   position: absolute;
-  right: 7px;
-  font-size: 10.5px;
+  right: 5px;
+  font-size: 10px;
   color: var(--text-muted);
   pointer-events: none;
+}
+.set-step-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.set-step-btn {
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.set-step-btn:active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(115, 139, 255, 0.45);
 }
 .set-x {
   text-align: center;
@@ -597,8 +638,8 @@ input:focus, select:focus, textarea:focus {
   font-size: 12px;
 }
 .set-check-btn {
-  width: 38px;
-  height: 34px;
+  width: 36px;
+  height: 38px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface-2);

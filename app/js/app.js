@@ -860,41 +860,53 @@ function renderTrainView() {
           </div>`
         : '';
 
+      const weightStep = Number(state.settings.plateStep) || 2.5;
       const setsHtml = ex.sets
         .map(
           (st, sIdx) => `
           <div class="set-row ${st.done ? 'done' : ''}" data-ex="${exIdx}" data-set="${sIdx}">
             <div class="set-idx">#${sIdx + 1}</div>
             <div class="set-input-wrap">
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                class="set-input tabular"
-                data-field="weight"
-                placeholder="${ex.isBodyweight ? '徒手' : 'kg'}"
-                value="${ex.isBodyweight && !st.weight ? '' : st.weight}"
-              />
-              <span class="set-unit">${ex.isBodyweight && !st.weight ? 'BW' : 'kg'}</span>
+              <div class="set-input-field">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  class="set-input tabular"
+                  data-field="weight"
+                  placeholder="${ex.isBodyweight ? '徒手' : 'kg'}"
+                  value="${ex.isBodyweight && !st.weight ? '' : st.weight}"
+                />
+                <span class="set-unit">${ex.isBodyweight && !st.weight ? 'BW' : 'kg'}</span>
+              </div>
+              <div class="set-step-col">
+                <button type="button" class="set-step-btn" data-action="stepWeight" data-delta="${weightStep}" aria-label="增加重量">${ICONS.chevronUp(12)}</button>
+                <button type="button" class="set-step-btn" data-action="stepWeight" data-delta="${-weightStep}" aria-label="減少重量">${ICONS.chevronDown(12)}</button>
+              </div>
             </div>
             <div class="set-x">×</div>
             <div class="set-input-wrap">
-              <input
-                type="number"
-                step="1"
-                min="0"
-                class="set-input tabular"
-                data-field="reps"
-                value="${st.reps}"
-              />
-              <span class="set-unit">次</span>
+              <div class="set-input-field">
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  class="set-input tabular"
+                  data-field="reps"
+                  value="${st.reps}"
+                />
+                <span class="set-unit">次</span>
+              </div>
+              <div class="set-step-col">
+                <button type="button" class="set-step-btn" data-action="stepReps" data-delta="1" aria-label="增加次數">${ICONS.chevronUp(12)}</button>
+                <button type="button" class="set-step-btn" data-action="stepReps" data-delta="-1" aria-label="減少次數">${ICONS.chevronDown(12)}</button>
+              </div>
             </div>
             <button class="set-check-btn" data-action="toggleSet" aria-label="完成此組">${ICONS.check(15)}</button>
           </div>`
         )
         .join('');
 
-      const dropStep = ex.name.includes('蹲') || ex.name.includes('硬拉') ? 5 : 2.5;
       const topWeight = ex.isBodyweight ? '徒手' : `${formatKg(ex.sets[0]?.weight || 0)}kg`;
 
       return `
@@ -938,11 +950,6 @@ function renderTrainView() {
             <div class="ex-footer-left">
               <button class="btn btn-sm btn-secondary" data-action="addSet" data-ex-idx="${exIdx}">${ICONS.plus(13)} 組</button>
               <button class="btn btn-sm btn-secondary" data-action="delSet" data-ex-idx="${exIdx}">${ICONS.minus(13)} 組</button>
-              ${
-                !ex.isBodyweight
-                  ? `<button class="btn btn-sm btn-secondary" data-action="dropWeight" data-ex-idx="${exIdx}" data-drop="${dropStep}">-${dropStep}kg</button>`
-                  : ''
-              }
             </div>
             <button class="rest-launch-btn ${isPulse ? 'pulse' : ''}" data-action="startRest" data-ex-idx="${exIdx}">
               ${ICONS.hourglass(13)} ${formatShortMS(ex.restSec)}
@@ -1146,6 +1153,33 @@ function bindTrainEvents() {
     if (!btn) return;
     const action = btn.dataset.action;
 
+    if (action === 'stepWeight' || action === 'stepReps') {
+      const row = btn.closest('.set-row');
+      const exIdx = Number(row.dataset.ex);
+      const setIdx = Number(row.dataset.set);
+      const ex = draft.exercises[exIdx];
+      const st = ex?.sets?.[setIdx];
+      if (!st) return;
+      const delta = Number(btn.dataset.delta) || 0;
+      if (action === 'stepWeight') {
+        const cur = Number(st.weight) || 0;
+        const next = Math.max(0, Math.round((cur + delta) * 100) / 100);
+        st.weight = next;
+        const input = row.querySelector('.set-input[data-field="weight"]');
+        if (input) input.value = ex.isBodyweight && next === 0 ? '' : String(next);
+        const unit = row.querySelector('.set-input[data-field="weight"] + .set-unit');
+        if (unit) unit.textContent = ex.isBodyweight && next === 0 ? 'BW' : 'kg';
+      } else {
+        const cur = Number(st.reps) || 0;
+        const next = Math.max(0, Math.round(cur + delta));
+        st.reps = next;
+        const input = row.querySelector('.set-input[data-field="reps"]');
+        if (input) input.value = String(next);
+      }
+      saveState();
+      return;
+    }
+
     if (action === 'toggleSet') {
       const row = btn.closest('.set-row');
       const exIdx = Number(row.dataset.ex);
@@ -1201,22 +1235,6 @@ function bindTrainEvents() {
         saveState();
         renderMain();
       }
-    } else if (action === 'dropWeight') {
-      const drop = Number(btn.dataset.drop) || 2.5;
-      let changed = 0;
-      ex.sets.forEach((s) => {
-        if (!s.done && s.weight > drop) {
-          s.weight = Math.round((s.weight - drop) * 10) / 10;
-          changed++;
-        }
-      });
-      if (changed === 0 && ex.sets.length > 0) {
-        const last = ex.sets[ex.sets.length - 1];
-        if (last.weight > drop) last.weight = Math.round((last.weight - drop) * 10) / 10;
-      }
-      saveState();
-      renderMain();
-      showToast(`已降重 -${drop}kg`);
     } else if (action === 'removeEx') {
       draft.exercises.splice(exIdx, 1);
       saveState();
@@ -3587,12 +3605,16 @@ function renderTimerView() {
   const mm = Math.floor((ui.pickerSec % 3600) / 60);
   const ss = ui.pickerSec % 60;
   const ITEM_H = 54;
+  const CYCLES = 3;
 
   function buildWheelColumn(unit, max, currentVal) {
+    const count = max + 1;
+    const midIdx = count + currentVal;
     const items = [];
-    for (let i = 0; i <= max; i++) {
+    for (let i = 0; i < count * CYCLES; i++) {
+      const val = i % count;
       items.push(
-        `<div class="wheel-item ${i === currentVal ? 'active' : ''}" data-val="${i}">${String(i).padStart(2, '0')}</div>`
+        `<div class="wheel-item ${i === midIdx ? 'active' : ''}" data-idx="${i}" data-val="${val}">${String(val).padStart(2, '0')}</div>`
       );
     }
     return `
@@ -3658,11 +3680,19 @@ function renderTimerView() {
   const wheelState = { h: hh, m: mm, s: ss };
   let programmaticScrollUntil = 0;
 
-  function setActiveItem(col, val) {
+  function setActiveItem(col, idx) {
     const prev = col.querySelector('.wheel-item.active');
-    const next = col.querySelector(`.wheel-item[data-val="${val}"]`);
+    const next = col.querySelector(`.wheel-item[data-idx="${idx}"]`);
     if (prev && prev !== next) prev.classList.remove('active');
     if (next && !next.classList.contains('active')) next.classList.add('active');
+  }
+
+  function silentSetScrollTop(col, top) {
+    col.style.scrollSnapType = 'none';
+    col.scrollTop = top;
+    // Force reflow so browser applies scrollTop without snap animation
+    void col.offsetHeight;
+    col.style.scrollSnapType = '';
   }
 
   function scrollColumnsTo(sec, smooth = true) {
@@ -3673,28 +3703,63 @@ function renderTimerView() {
     const targets = { h: hVal, m: mVal, s: sVal };
     Object.keys(targets).forEach((unit) => {
       const col = colMap[unit];
+      const count = Number(col.dataset.max) + 1;
       const val = targets[unit];
+      const curRaw = Math.round(col.scrollTop / ITEM_H);
+      const curCycle = Math.floor(curRaw / count);
+      let bestIdx = count + val;
+      let bestDist = Infinity;
+      for (const c of [curCycle - 1, curCycle, curCycle + 1]) {
+        if (c < 0 || c >= CYCLES) continue;
+        const cand = c * count + val;
+        const dist = Math.abs(cand - curRaw);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = cand;
+        }
+      }
       wheelState[unit] = val;
-      setActiveItem(col, val);
+      setActiveItem(col, bestIdx);
       if (smooth) {
-        col.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+        col.scrollTo({ top: bestIdx * ITEM_H, behavior: 'smooth' });
       } else {
-        col.scrollTop = val * ITEM_H;
+        silentSetScrollTop(col, (count + val) * ITEM_H);
       }
     });
   }
 
-  // Synchronously position initial scroll offsets (no flicker)
-  colMap.h.scrollTop = hh * ITEM_H;
-  colMap.m.scrollTop = mm * ITEM_H;
-  colMap.s.scrollTop = ss * ITEM_H;
+  // Synchronously position initial scroll offsets in middle cycle (no flicker)
+  silentSetScrollTop(colMap.h, (100 + hh) * ITEM_H);
+  silentSetScrollTop(colMap.m, (60 + mm) * ITEM_H);
+  silentSetScrollTop(colMap.s, (60 + ss) * ITEM_H);
 
   const presetListWrap = document.getElementById('presetListWrap');
 
   Object.entries(colMap).forEach(([unit, col]) => {
     const max = Number(col.dataset.max);
+    const count = max + 1;
+    const cyclePx = count * ITEM_H;
+    const totalItems = count * CYCLES;
     let rafId = null;
+    let settleTimer = null;
     let suppressClickUntil = 0;
+
+    let mouseDragging = false;
+    let moved = false;
+    let startY = 0;
+    let startScroll = 0;
+
+    function recenterToMiddle(val) {
+      const targetIdx = count + val;
+      const targetScroll = targetIdx * ITEM_H;
+      if (Math.abs(col.scrollTop - targetScroll) > 1) {
+        silentSetScrollTop(col, targetScroll);
+        if (mouseDragging) startScroll = targetScroll + (startY - lastClientY);
+      }
+      setActiveItem(col, targetIdx);
+    }
+
+    let lastClientY = 0;
 
     col.addEventListener(
       'scroll',
@@ -3702,10 +3767,24 @@ function renderTimerView() {
         if (rafId !== null) return;
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          const idx = Math.max(0, Math.min(max, Math.round(col.scrollTop / ITEM_H)));
-          if (idx !== wheelState[unit]) {
-            wheelState[unit] = idx;
-            setActiveItem(col, idx);
+          let st = col.scrollTop;
+          let shifted = 0;
+          if (st < 0.4 * cyclePx) {
+            shifted = cyclePx;
+          } else if (st > 2.6 * cyclePx) {
+            shifted = -cyclePx;
+          }
+          if (shifted !== 0) {
+            silentSetScrollTop(col, st + shifted);
+            if (mouseDragging) startScroll += shifted;
+            st = col.scrollTop;
+          }
+
+          const rawIdx = Math.max(0, Math.min(totalItems - 1, Math.round(st / ITEM_H)));
+          const val = ((rawIdx % count) + count) % count;
+          setActiveItem(col, rawIdx);
+          if (val !== wheelState[unit]) {
+            wheelState[unit] = val;
             ui.pickerSec = wheelState.h * 3600 + wheelState.m * 60 + wheelState.s;
             if (Date.now() > programmaticScrollUntil && ui.selectedPresetId !== null) {
               ui.selectedPresetId = null;
@@ -3713,6 +3792,15 @@ function renderTimerView() {
                 .querySelectorAll('.preset-card.selected')
                 .forEach((el) => el.classList.remove('selected'));
             }
+          }
+
+          clearTimeout(settleTimer);
+          if (!mouseDragging) {
+            settleTimer = setTimeout(() => {
+              const curRaw = Math.max(0, Math.min(totalItems - 1, Math.round(col.scrollTop / ITEM_H)));
+              const curVal = ((curRaw % count) + count) % count;
+              recenterToMiddle(curVal);
+            }, 160);
           }
         });
       },
@@ -3724,21 +3812,18 @@ function renderTimerView() {
       if (Date.now() < suppressClickUntil) return;
       const item = e.target.closest('.wheel-item');
       if (!item) return;
-      const val = Number(item.dataset.val);
-      col.scrollTo({ top: val * ITEM_H, behavior: 'smooth' });
+      const idx = Number(item.dataset.idx);
+      col.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
     });
 
     // Desktop mouse drag support (touch uses 100% native momentum scrolling)
-    let mouseDragging = false;
-    let moved = false;
-    let startY = 0;
-    let startScroll = 0;
-
     col.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      clearTimeout(settleTimer);
       mouseDragging = true;
       moved = false;
       startY = e.clientY;
+      lastClientY = e.clientY;
       startScroll = col.scrollTop;
       col.classList.add('dragging');
       col.setPointerCapture?.(e.pointerId);
@@ -3746,6 +3831,7 @@ function renderTimerView() {
 
     col.addEventListener('pointermove', (e) => {
       if (!mouseDragging) return;
+      lastClientY = e.clientY;
       const delta = e.clientY - startY;
       if (Math.abs(delta) > 3) moved = true;
       col.scrollTop = startScroll - delta;
@@ -3760,8 +3846,14 @@ function renderTimerView() {
       }
       if (moved) {
         suppressClickUntil = Date.now() + 200;
-        const idx = Math.max(0, Math.min(max, Math.round(col.scrollTop / ITEM_H)));
+        const idx = Math.max(0, Math.min(totalItems - 1, Math.round(col.scrollTop / ITEM_H)));
         col.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          const curRaw = Math.max(0, Math.min(totalItems - 1, Math.round(col.scrollTop / ITEM_H)));
+          const curVal = ((curRaw % count) + count) % count;
+          recenterToMiddle(curVal);
+        }, 200);
       }
     }
 
@@ -4104,16 +4196,36 @@ function bindPayEvents() {
     return record;
   }
 
+  function hasPayDraftInput() {
+    const hasMeals =
+      (draft.breakfast !== '' && draft.breakfast != null && Number(draft.breakfast) > 0) ||
+      (draft.lunch !== '' && draft.lunch != null && Number(draft.lunch) > 0) ||
+      (draft.dinner !== '' && draft.dinner != null && Number(draft.dinner) > 0);
+    const hasItems = (draft.items || []).some(
+      (it) =>
+        (it.amount !== '' && it.amount != null && Number(it.amount) > 0) ||
+        (it.note && it.note.trim() !== '')
+    );
+    return hasMeals || hasItems;
+  }
+
   document.getElementById('btnSavePay').addEventListener('click', () => {
+    if (!hasPayDraftInput() && !draft.editingId) {
+      showToast('請先輸入金額或消費項目');
+      return;
+    }
     const rec = savePayDraft();
     renderMain();
     showToast(`已儲存 ${rec.date}`);
   });
 
   document.getElementById('btnSyncPay')?.addEventListener('click', async () => {
-    const rec = savePayDraft();
-    renderMain();
-    const monthPrefix = rec.date.slice(0, 7);
+    let monthPrefix = (draft.date || todayISO()).slice(0, 7);
+    if (hasPayDraftInput() || draft.editingId) {
+      const rec = savePayDraft();
+      renderMain();
+      monthPrefix = rec.date.slice(0, 7);
+    }
     try {
       showToast('正在同步本月記帳...');
       const res = await syncPayMonthToGAS(

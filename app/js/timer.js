@@ -272,6 +272,7 @@ export class TimerEngine {
       if (this.status !== 'running' || !this.endTimeMs) return;
       const msLeft = this.endTimeMs - Date.now();
       if (msLeft <= 0) {
+        const expiredEndTimeMs = this.endTimeMs;
         this.remainingSec = 0;
         this.status = 'ringing';
         this.endTimeMs = null;
@@ -280,18 +281,37 @@ export class TimerEngine {
         if (nativeAlarm) {
           nativeAlarm
             .triggerNow({
+              endTimeMs: expiredEndTimeMs,
               label: this.label,
               contextText: this.contextText,
               enableSound: this._soundEnabled,
               enableVibrate: this._vibrateEnabled,
             })
-            .catch(() => {});
+            .then((res) => {
+              if (this.status !== 'ringing') return;
+              if (res?.alreadyDismissed) {
+                this._stopAlarmLoop();
+                this._releaseWakeLock();
+                this.status = 'idle';
+                this.onTick(this.getSnapshot());
+                return;
+              }
+              const snap = this.getSnapshot();
+              this.onTick(snap);
+              if (this.onAlarmStart) this.onAlarmStart(snap);
+            })
+            .catch(() => {
+              if (this.status !== 'ringing') return;
+              const snap = this.getSnapshot();
+              this.onTick(snap);
+              if (this.onAlarmStart) this.onAlarmStart(snap);
+            });
         } else {
           this._startAlarmLoop();
+          const snap = this.getSnapshot();
+          this.onTick(snap);
+          if (this.onAlarmStart) this.onAlarmStart(snap);
         }
-        const snap = this.getSnapshot();
-        this.onTick(snap);
-        if (this.onAlarmStart) this.onAlarmStart(snap);
       } else {
         this.remainingSec = Math.ceil(msLeft / 1000);
         this.onTick(this.getSnapshot());

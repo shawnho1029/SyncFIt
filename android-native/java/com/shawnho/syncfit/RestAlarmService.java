@@ -248,10 +248,16 @@ public class RestAlarmService extends Service {
     @Override
     public void onDestroy() {
         sRinging = false;
-        getSharedPreferences(RestAlarmPlugin.PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(RestAlarmPlugin.KEY_IS_RINGING, false)
-            .apply();
+        SharedPreferences prefs = getSharedPreferences(RestAlarmPlugin.PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(RestAlarmPlugin.KEY_IS_RINGING, false)) {
+            long activeToken = prefs.getLong(RestAlarmPlugin.KEY_ACTIVE_TOKEN, 0L);
+            SharedPreferences.Editor ed = prefs.edit().putBoolean(RestAlarmPlugin.KEY_IS_RINGING, false);
+            if (activeToken != 0L) {
+                ed.putLong(RestAlarmPlugin.KEY_DISMISSED_TOKEN, activeToken);
+                ed.putLong(RestAlarmPlugin.KEY_ACTIVE_TOKEN, 0L);
+            }
+            ed.apply();
+        }
 
         handler.removeCallbacks(autoStopRunnable);
         stopAlarmSound();

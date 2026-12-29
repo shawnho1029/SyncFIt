@@ -31,6 +31,8 @@ public class RestAlarmPlugin extends Plugin {
     public static final String KEY_SOUND = "enableSound";
     public static final String KEY_VIBRATE = "enableVibrate";
     public static final String KEY_IS_RINGING = "isRinging";
+    public static final String KEY_ACTIVE_TOKEN = "activeToken";
+    public static final String KEY_DISMISSED_TOKEN = "dismissedToken";
 
     public static final String ACTION_ALARM_FIRED = "com.shawnho.syncfit.ACTION_ALARM_FIRED";
     public static final String ACTION_STOP_ALARM = "com.shawnho.syncfit.ACTION_STOP_ALARM";
@@ -91,6 +93,11 @@ public class RestAlarmPlugin extends Plugin {
         boolean enableVibrate = Boolean.TRUE.equals(call.getBoolean("enableVibrate", true));
 
         if (endTimeMs <= System.currentTimeMillis()) {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putLong(KEY_ACTIVE_TOKEN, endTimeMs)
+                .putLong(KEY_DISMISSED_TOKEN, 0L)
+                .apply();
             triggerAlarmInternal(ctx, label, contextText, enableSound, enableVibrate);
             JSObject ret = new JSObject();
             ret.put("scheduled", false);
@@ -105,6 +112,8 @@ public class RestAlarmPlugin extends Plugin {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit()
             .putLong(KEY_END_TIME_MS, endTimeMs)
+            .putLong(KEY_ACTIVE_TOKEN, endTimeMs)
+            .putLong(KEY_DISMISSED_TOKEN, 0L)
             .putString(KEY_LABEL, label)
             .putString(KEY_CONTEXT, contextText)
             .putBoolean(KEY_SOUND, enableSound)
@@ -138,6 +147,27 @@ public class RestAlarmPlugin extends Plugin {
     public void triggerNow(PluginCall call) {
         Context ctx = getContext();
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Long reqEndObj = call.getLong("endTimeMs", 0L);
+        long reqEndTimeMs = reqEndObj != null ? reqEndObj : 0L;
+
+        if (RestAlarmService.isRinging()) {
+            JSObject ret = new JSObject();
+            ret.put("triggered", true);
+            ret.put("alreadyDismissed", false);
+            call.resolve(ret);
+            return;
+        }
+
+        long activeToken = prefs.getLong(KEY_ACTIVE_TOKEN, 0L);
+        long dismissedToken = prefs.getLong(KEY_DISMISSED_TOKEN, 0L);
+        if ((reqEndTimeMs > 0L && reqEndTimeMs == dismissedToken) || activeToken == 0L) {
+            JSObject ret = new JSObject();
+            ret.put("triggered", false);
+            ret.put("alreadyDismissed", true);
+            call.resolve(ret);
+            return;
+        }
+
         String label = call.getString("label", prefs.getString(KEY_LABEL, "組間休息"));
         if (label == null || label.trim().isEmpty()) {
             label = "組間休息";
@@ -153,6 +183,7 @@ public class RestAlarmPlugin extends Plugin {
 
         JSObject ret = new JSObject();
         ret.put("triggered", true);
+        ret.put("alreadyDismissed", false);
         call.resolve(ret);
     }
 
@@ -225,10 +256,15 @@ public class RestAlarmPlugin extends Plugin {
         nm.cancel(NOTIF_ID_ALARM);
 
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit()
+        long activeToken = prefs.getLong(KEY_ACTIVE_TOKEN, 0L);
+        SharedPreferences.Editor ed = prefs.edit()
             .putLong(KEY_END_TIME_MS, 0L)
-            .putBoolean(KEY_IS_RINGING, false)
-            .apply();
+            .putLong(KEY_ACTIVE_TOKEN, 0L)
+            .putBoolean(KEY_IS_RINGING, false);
+        if (activeToken != 0L) {
+            ed.putLong(KEY_DISMISSED_TOKEN, activeToken);
+        }
+        ed.apply();
     }
 
     private static void cancelPendingAlarm(Context ctx) {
