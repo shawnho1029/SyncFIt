@@ -3,6 +3,9 @@ package com.shawnho.syncfit;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -89,6 +92,44 @@ public class BackupPlugin extends Plugin {
             }
         } catch (Exception err) {
             call.reject("Backup save failed: " + err.getMessage(), err);
+        }
+    }
+
+    @PluginMethod
+    @SuppressWarnings("deprecation")
+    public void getAppVersion(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PackageManager pm = ctx.getPackageManager();
+            PackageInfo pInfo = pm.getPackageInfo(ctx.getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
+                : pInfo.versionCode;
+            JSObject ret = new JSObject();
+            ret.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.0.0");
+            ret.put("versionCode", versionCode);
+            call.resolve(ret);
+        } catch (Exception err) {
+            call.reject("Failed to read app version: " + err.getMessage(), err);
+        }
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            call.reject("Invalid URL");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception err) {
+            call.reject("Failed to open URL: " + err.getMessage(), err);
         }
     }
 

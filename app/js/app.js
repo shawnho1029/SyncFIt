@@ -339,12 +339,35 @@ function createEmptyPayDraft(date = todayISO()) {
   };
 }
 
+// Support optional sharing query params (?readonly=1&module=pay&gas=...)
+try {
+  const sp = new URLSearchParams(window.location.search);
+  let settingsChanged = false;
+  if (sp.get('readonly') === '1') {
+    state.settings.readOnlyMode = true;
+    settingsChanged = true;
+  }
+  const qGas = sp.get('gas');
+  if (qGas && qGas.startsWith('https://')) {
+    state.settings.gasWebAppUrl = qGas.trim();
+    settingsChanged = true;
+  }
+  const qMod = sp.get('module');
+  if (qMod === 'pay' || qMod === 'fit') {
+    state.settings.lastActiveModule = qMod;
+    settingsChanged = true;
+  }
+  if (settingsChanged) saveState();
+} catch {
+  // Ignore URL parsing errors
+}
+
 const initToday = todayISO();
 const [initYear, initMonth] = initToday.split('-').map(Number);
 
 // UI transient state
 const ui = {
-  activeModule: 'fit',
+  activeModule: state.settings.lastActiveModule === 'pay' ? 'pay' : 'fit',
   activeTab: 'train',
   expandedWarmupIds: new Set(),
   expandedLibIds: new Set(),
@@ -550,6 +573,8 @@ bottomNav.querySelectorAll('.nav-item').forEach((btn) => {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     ui.activeModule = 'fit';
+    state.settings.lastActiveModule = 'fit';
+    saveState();
     ui.activeTab = btn.dataset.tab;
     mainView.scrollTop = 0;
     renderAll();
@@ -569,11 +594,17 @@ function renderAll() {
 }
 
 function renderTopBar() {
+  const roBadge = state.settings.readOnlyMode
+    ? `<span class="badge badge-cycle">唯讀</span>`
+    : '';
+
   if (ui.activeModule === 'pay') {
     topBarTitle.textContent = 'PAY 記帳';
-    topBarActions.innerHTML = `<button class="btn btn-sm btn-secondary" id="btnBackToFit">回訓練</button>`;
+    topBarActions.innerHTML = `${roBadge}<button class="btn btn-sm btn-secondary" id="btnBackToFit">回訓練</button>`;
     document.getElementById('btnBackToFit').addEventListener('click', () => {
       ui.activeModule = 'fit';
+      state.settings.lastActiveModule = 'fit';
+      saveState();
       renderAll();
     });
     return;
@@ -594,17 +625,18 @@ function renderTopBar() {
       'FIT',
       state.settings.tabNamingFormat !== 'MMM'
     );
-    topBarActions.innerHTML = `<span class="badge badge-main">${escapeHtml(tabPreview)}</span>`;
+    topBarActions.innerHTML = `${roBadge}<span class="badge badge-main">${escapeHtml(tabPreview)}</span>`;
   } else if (ui.activeTab === 'library') {
-    topBarActions.innerHTML = `<button class="btn btn-sm btn-primary" id="btnAddExTop">${ICONS.plus(14)} 動作</button>`;
+    topBarActions.innerHTML = `${roBadge}<button class="btn btn-sm btn-primary" id="btnAddExTop">${ICONS.plus(14)} 動作</button>`;
     document.getElementById('btnAddExTop').addEventListener('click', () => openExerciseFormSheet(null));
   } else if (ui.activeTab === 'calendar') {
     const calMonthPrefix = `${ui.calYear}-${String(ui.calMonth + 1).padStart(2, '0')}`;
     topBarActions.innerHTML = `
-      <button class="btn btn-sm btn-secondary" id="btnCalSyncMonth">${ICONS.cloud(14)} 同步本月</button>
+      ${roBadge}
+      ${state.settings.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="btnCalSyncMonth">${ICONS.cloud(14)} 同步本月</button>`}
       <button class="btn btn-sm btn-secondary" id="btnCalToday">今天</button>
     `;
-    document.getElementById('btnCalSyncMonth').addEventListener('click', () => {
+    document.getElementById('btnCalSyncMonth')?.addEventListener('click', () => {
       handleSyncFitMonthFlow(calMonthPrefix);
     });
     document.getElementById('btnCalToday').addEventListener('click', () => {
@@ -617,7 +649,7 @@ function renderTopBar() {
       renderAll();
     });
   } else {
-    topBarActions.innerHTML = '';
+    topBarActions.innerHTML = roBadge;
   }
 }
 
@@ -884,7 +916,7 @@ function renderTrainView() {
       <input type="text" id="trainNoteInput" placeholder="備註（選填）" value="${escapeHtml(draft.note || '')}" />
       <div class="save-bar">
         <button class="btn btn-primary" id="btnSaveSession">${ICONS.save(15)} 儲存</button>
-        <button class="btn btn-secondary" id="btnSyncSession">${ICONS.cloud(15)} 同步本月</button>
+        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-secondary" id="btnSyncSession">${ICONS.cloud(15)} 同步本月</button>`}
       </div>
     </div>
   `;
@@ -1114,7 +1146,7 @@ function bindTrainEvents() {
     renderMain();
   });
 
-  document.getElementById('btnSyncSession').addEventListener('click', () => {
+  document.getElementById('btnSyncSession')?.addEventListener('click', () => {
     const saved = persistActiveDraftToSessions();
     handleSyncFitMonthFlow(saved.date.slice(0, 7));
   });
@@ -1275,8 +1307,18 @@ function mergePulledFitSessions(pulledSessions) {
     exByName[ex.name.trim().toLowerCase()] = ex;
   }
 
+  // Process chronologically ascending so the latest session's weight wins in Exercise Library
+  const ordered = [...pulledSessions].sort((a, b) =>
+    (a?.date || '') > (b?.date || '') ? 1 : (a?.date || '') < (b?.date || '') ? -1 : 0
+  );
+
+  const draftHasDoneSet = (state.activeDraft?.exercises || []).some((ex) =>
+    (ex.sets || []).some((s) => s.done)
+  );
+  const canRefreshDraft = !state.activeDraft?.editingSessionId && !draftHasDoneSet;
+
   let mergedCount = 0;
-  for (const raw of pulledSessions) {
+  for (const raw of ordered) {
     if (!raw || !raw.date) continue;
     const mappedExercises = (raw.exercises || []).map((rx, idx) => {
       const cleanName = String(rx.name || '').trim();
@@ -1286,6 +1328,13 @@ function mergePulledFitSessions(pulledSessions) {
         reps: Number(st.reps) || 0,
         done: true,
       }));
+      // Sync latest working weight back to matching active Exercise Library item
+      if (matched && !matched.isBodyweight && sets.length > 0) {
+        const maxW = Math.max(...sets.map((s) => Number(s.weight) || 0));
+        if (maxW > 0) {
+          matched.workingWeight = maxW;
+        }
+      }
       return {
         id: `pull_${raw.date}_${idx}_${Date.now()}`,
         exerciseId: matched ? matched.id : `sheet_${cleanName.toLowerCase().replace(/\s+/g, '_')}`,
@@ -1316,7 +1365,7 @@ function mergePulledFitSessions(pulledSessions) {
       state.sessions.push(sessionObj);
     }
 
-    if (state.activeDraft && state.activeDraft.date === raw.date) {
+    if (canRefreshDraft && state.activeDraft && state.activeDraft.date === raw.date) {
       state.activeDraft = {
         ...clone(sessionObj),
         editingSessionId: sessionObj.id,
@@ -1706,9 +1755,14 @@ function buildMonthCalendarHtml(sessionsByDate) {
                 </div>`
               )
               .join('')}
+            ${
+              s.note && s.note.trim()
+                ? `<div class="cal-note-box"><strong>備註：</strong>${escapeHtml(s.note)}</div>`
+                : ''
+            }
             <div style="display:flex;gap:6px;margin-top:10px;">
               <button class="btn btn-sm btn-primary" data-cal-edit="${s.id}">${ICONS.edit(13)} 編輯</button>
-              <button class="btn btn-sm btn-secondary" data-cal-sync="${s.id}">${ICONS.cloud(13)} 同步</button>
+              ${state.settings.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" data-cal-sync="${s.id}">${ICONS.cloud(13)} 同步</button>`}
               <button class="btn btn-sm btn-danger" data-cal-del="${s.id}">${ICONS.trash(13)} 刪除</button>
             </div>
           </div>
@@ -3725,7 +3779,7 @@ function renderPayModule() {
 
       <div style="display:flex;gap:8px;margin-top:8px;">
         <button class="btn btn-primary" style="flex:1;" id="btnSavePay">${ICONS.save(14)} ${draft.editingId ? '更新紀錄' : '儲存'}</button>
-        <button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步本月</button>
+        ${state.settings.readOnlyMode ? '' : `<button class="btn btn-secondary" id="btnSyncPay">${ICONS.cloud(14)} 同步本月</button>`}
         <button class="btn btn-secondary" id="btnPullPay">${ICONS.download(14)} 拉取本月</button>
       </div>
     </div>
@@ -3874,7 +3928,7 @@ function bindPayEvents() {
     showToast(`已儲存 ${rec.date}`);
   });
 
-  document.getElementById('btnSyncPay').addEventListener('click', async () => {
+  document.getElementById('btnSyncPay')?.addEventListener('click', async () => {
     const rec = savePayDraft();
     renderMain();
     const monthPrefix = rec.date.slice(0, 7);
@@ -3948,7 +4002,23 @@ function renderDrawer() {
         <label class="field-label">Apps Script 網址</label>
         <input type="url" id="drGasUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(s.gasWebAppUrl || '')}" />
       </div>
-      <label class="switch-row" style="cursor:pointer;padding-top:2px;margin-bottom:8px;">
+      ${
+        s.readOnlyMode
+          ? ''
+          : `<div class="field-group">
+              <label class="field-label">寫入密鑰（選填，搭配 Code.gs WRITE_KEY）</label>
+              <input type="password" id="drGasWriteKey" placeholder="未設定則留空" value="${escapeHtml(s.gasWriteKey || '')}" />
+            </div>`
+      }
+      <label class="switch-row" style="cursor:pointer;padding-top:2px;">
+        <span>開啟時自動拉取本月 (FIT + PAY)</span>
+        <input type="checkbox" id="drAutoPull" ${s.autoPullOnLaunch !== false ? 'checked' : ''} style="width:18px;height:18px;" />
+      </label>
+      <label class="switch-row" style="cursor:pointer;">
+        <span>唯讀檢視模式（僅拉取不上傳）</span>
+        <input type="checkbox" id="drReadOnly" ${s.readOnlyMode ? 'checked' : ''} style="width:18px;height:18px;" />
+      </label>
+      <label class="switch-row" style="cursor:pointer;margin-bottom:8px;">
         <span>同步包含輔項</span>
         <input type="checkbox" id="drSyncAux" ${s.syncIncludeAux !== false ? 'checked' : ''} style="width:18px;height:18px;" />
       </label>
@@ -3957,12 +4027,12 @@ function renderDrawer() {
         <button class="btn btn-sm btn-secondary" id="drExportJson" title="下載本機資料備份">${ICONS.download(13)} 備份</button>
         <button class="btn btn-sm btn-secondary" id="drImportJson" title="從備份檔還原">${ICONS.upload(13)} 還原</button>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
-        <button class="btn btn-sm btn-secondary" id="drSyncMonthNow">${ICONS.upload(13)} 上傳本月訓練</button>
+      <div style="display:grid;grid-template-columns:${s.readOnlyMode ? '1fr' : '1fr 1fr'};gap:6px;margin-bottom:6px;">
+        ${s.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="drSyncMonthNow">${ICONS.upload(13)} 上傳本月訓練</button>`}
         <button class="btn btn-sm btn-secondary" id="drPullFitMonthNow">${ICONS.download(13)} 拉取本月訓練</button>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
-        <button class="btn btn-sm btn-secondary" id="drSyncPayMonthNow">${ICONS.upload(13)} 上傳本月記帳</button>
+      <div style="display:grid;grid-template-columns:${s.readOnlyMode ? '1fr' : '1fr 1fr'};gap:6px;margin-bottom:6px;">
+        ${s.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="drSyncPayMonthNow">${ICONS.upload(13)} 上傳本月記帳</button>`}
         <button class="btn btn-sm btn-secondary" id="drPullPayMonthNow">${ICONS.download(13)} 拉取本月記帳</button>
       </div>
       <button class="btn btn-sm btn-secondary btn-block" id="drPullAllSheet">${ICONS.cloud(14)} 從試算表拉取全部月份 (FIT + PAY)</button>
@@ -4001,39 +4071,72 @@ function renderDrawer() {
     </div>
 
     <button class="btn btn-danger btn-sm btn-block" id="drResetAll">${ICONS.reset(14)} 重置初始資料</button>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:var(--text-dim);">
+      <span id="drAppVersionText" class="tabular">SyncFit</span>
+      <button class="btn btn-sm btn-secondary" id="drCheckUpdate">檢查更新</button>
+    </div>
   `;
+
+  getInstalledVersion().then((v) => {
+    const el = document.getElementById('drAppVersionText');
+    if (el) el.textContent = v ? `SyncFit v${v.versionName}` : 'SyncFit Web / PWA';
+  });
+
+  document.getElementById('drCheckUpdate').addEventListener('click', () => {
+    checkForAppUpdate({ silent: false });
+  });
 
   document.getElementById('drModFit').addEventListener('click', () => {
     ui.activeModule = 'fit';
+    state.settings.lastActiveModule = 'fit';
+    saveState();
     closeDrawer();
     renderAll();
   });
   document.getElementById('drModPay').addEventListener('click', () => {
     ui.activeModule = 'pay';
+    state.settings.lastActiveModule = 'pay';
+    saveState();
     closeDrawer();
     renderAll();
-  });
-
-  document.getElementById('drSaveSync').addEventListener('click', () => {
-    state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
-    state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
-    state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
-    state.settings.bodyWeight = Number(document.getElementById('drBw').value) || 57.5;
-    state.settings.waistCm = Number(document.getElementById('drWaist').value) || 72.0;
-    saveState();
-    renderDrawer();
-    renderTopBar();
-    showToast('設定已儲存');
   });
 
   function persistDrawerSyncInputs() {
     state.settings.tabNamingFormat = document.getElementById('drTabFmt').value;
     state.settings.gasWebAppUrl = document.getElementById('drGasUrl').value.trim();
+    const wkEl = document.getElementById('drGasWriteKey');
+    if (wkEl) state.settings.gasWriteKey = wkEl.value.trim();
+    state.settings.autoPullOnLaunch = document.getElementById('drAutoPull').checked;
+    state.settings.readOnlyMode = document.getElementById('drReadOnly').checked;
     state.settings.syncIncludeAux = document.getElementById('drSyncAux').checked;
     saveState();
   }
 
-  document.getElementById('drSyncMonthNow').addEventListener('click', () => {
+  document.getElementById('drSaveSync').addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    state.settings.bodyWeight = Number(document.getElementById('drBw').value) || 57.5;
+    state.settings.waistCm = Number(document.getElementById('drWaist').value) || 72.0;
+    saveState();
+    renderDrawer();
+    renderAll();
+    showToast('設定已儲存');
+  });
+
+  document.getElementById('drAutoPull').addEventListener('change', (e) => {
+    state.settings.autoPullOnLaunch = e.target.checked;
+    saveState();
+  });
+
+  document.getElementById('drReadOnly').addEventListener('change', (e) => {
+    state.settings.readOnlyMode = e.target.checked;
+    saveState();
+    renderDrawer();
+    renderAll();
+    showToast(e.target.checked ? '已切換為唯讀檢視模式' : '已關閉唯讀模式');
+  });
+
+  document.getElementById('drSyncMonthNow')?.addEventListener('click', () => {
     persistDrawerSyncInputs();
     closeDrawer();
     handleSyncFitMonthFlow(state.activeDraft.date.slice(0, 7));
@@ -4045,7 +4148,7 @@ function renderDrawer() {
     handlePullFitMonthFlow(state.activeDraft.date.slice(0, 7));
   });
 
-  document.getElementById('drSyncPayMonthNow').addEventListener('click', async () => {
+  document.getElementById('drSyncPayMonthNow')?.addEventListener('click', async () => {
     persistDrawerSyncInputs();
     closeDrawer();
     const monthPrefix = (ui.payDraft?.date || todayISO()).slice(0, 7);
@@ -4174,6 +4277,231 @@ function renderDrawer() {
   });
 }
 
+// ==================== SPLASH, KEYBOARD, AUTO-PULL & UPDATE CHECK ====================
+const GITHUB_RELEASE_API = 'https://api.github.com/repos/shawnho1029/SyncFit/releases/latest';
+const LATEST_APK_URL = 'https://github.com/shawnho1029/SyncFit/releases/latest/download/SyncFit.apk';
+
+const splashOverlay = document.getElementById('splashOverlay');
+const splashDonePromise = new Promise((resolve) => {
+  if (!splashOverlay) {
+    resolve();
+    return;
+  }
+  let finished = false;
+  function dismissSplash() {
+    if (finished) return;
+    finished = true;
+    splashOverlay.classList.add('fade-out');
+    setTimeout(() => {
+      splashOverlay.remove();
+      resolve();
+    }, 360);
+  }
+  const timerId = setTimeout(dismissSplash, 3000);
+  splashOverlay.addEventListener('click', () => {
+    clearTimeout(timerId);
+    dismissSplash();
+  });
+});
+
+// Keyboard-safe viewport adjustment & automatic scrollIntoView for focused inputs
+function updateKeyboardState() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const kbHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  document.documentElement.style.setProperty('--kb-inset', `${kbHeight}px`);
+  document.body.classList.toggle('kb-open', kbHeight > 100);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', updateKeyboardState);
+  window.visualViewport.addEventListener('scroll', updateKeyboardState);
+}
+document.addEventListener('focusin', (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLElement)) return;
+  const tag = target.tagName;
+  const isTextInput =
+    tag === 'TEXTAREA' ||
+    (tag === 'INPUT' && !['checkbox', 'radio', 'file', 'button', 'submit'].includes(target.type));
+  if (!isTextInput) return;
+  setTimeout(() => {
+    try {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch {
+      // Ignore
+    }
+  }, 120);
+  setTimeout(() => {
+    try {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch {
+      // Ignore
+    }
+  }, 320);
+});
+document.addEventListener('focusout', () => {
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA')) {
+      document.body.classList.remove('kb-open');
+      document.documentElement.style.setProperty('--kb-inset', '0px');
+    }
+  }, 120);
+});
+
+async function getInstalledVersion() {
+  const plugin = window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.BackupFile;
+  if (!plugin || typeof plugin.getAppVersion !== 'function') return null;
+  try {
+    return await plugin.getAppVersion();
+  } catch {
+    return null;
+  }
+}
+
+async function openExternalUrl(url) {
+  const plugin = window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.BackupFile;
+  if (plugin && typeof plugin.openExternalUrl === 'function') {
+    try {
+      await plugin.openExternalUrl({ url });
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  window.open(url, '_blank', 'noopener');
+}
+
+function compareSemver(a, b) {
+  const parse = (s) =>
+    String(s || '0')
+      .trim()
+      .replace(/^v/i, '')
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+async function checkForAppUpdate({ silent = true } = {}) {
+  const current = await getInstalledVersion();
+  if (!current && !silent) {
+    showToast('網頁版會自動更新，無需下載 APK');
+    return;
+  }
+  const ctrl = new AbortController();
+  const timeoutId = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(GITHUB_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const latestTag = String(data.tag_name || '').trim();
+    if (!latestTag) return;
+
+    if (!current) {
+      return;
+    }
+
+    if (compareSemver(latestTag, current.versionName) > 0) {
+      if (silent && state.settings.dismissedUpdateVersion === latestTag) return;
+      await splashDonePromise;
+      const releaseUrl = data.html_url || 'https://github.com/shawnho1029/SyncFit/releases/latest';
+      const notes = String(data.body || '').trim();
+      openSheet(
+        `發現新版本 ${latestTag}`,
+        `
+          <div style="font-size:13px;color:var(--text-dim);margin-bottom:10px;" class="tabular">
+            目前版本：<strong style="color:var(--text);">v${escapeHtml(current.versionName)}</strong>
+            <span style="margin:0 6px;">→</span>
+            最新版本：<strong style="color:var(--accent);">${escapeHtml(latestTag)}</strong>
+          </div>
+          ${
+            notes
+              ? `<div class="cal-note-box" style="margin-bottom:12px;">${escapeHtml(notes)}</div>`
+              : ''
+          }
+          <button class="btn btn-primary btn-block" id="btnUpdateDownloadApk" style="margin-bottom:8px;">
+            ${ICONS.download(15)} 下載新版 APK
+          </button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-secondary" style="flex:1;" id="btnUpdateOpenPage">查看更新頁</button>
+            <button class="btn btn-secondary" style="flex:1;" id="btnUpdateSkipVer">略過此版本</button>
+          </div>
+        `,
+        (body) => {
+          body.querySelector('#btnUpdateDownloadApk').addEventListener('click', () => {
+            openExternalUrl(LATEST_APK_URL);
+            closeSheet();
+          });
+          body.querySelector('#btnUpdateOpenPage').addEventListener('click', () => {
+            openExternalUrl(releaseUrl);
+            closeSheet();
+          });
+          body.querySelector('#btnUpdateSkipVer').addEventListener('click', () => {
+            state.settings.dismissedUpdateVersion = latestTag;
+            saveState();
+            closeSheet();
+          });
+        }
+      );
+    } else if (!silent) {
+      showToast(`目前已是最新版本 (v${current.versionName})`);
+    }
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (!silent) {
+      showToast(`檢查更新失敗：${err?.name === 'AbortError' ? '連線逾時' : err?.message || '網路異常'}`);
+    }
+  }
+}
+
+async function runAutoPullOnLaunch() {
+  if (state.settings.autoPullOnLaunch === false) return;
+  const gasUrl = (state.settings.gasWebAppUrl || '').trim();
+  if (!gasUrl) return;
+  const monthPrefix = todayISO().slice(0, 7);
+
+  try {
+    const [fitRes, payRes] = await Promise.allSettled([
+      pullFitMonthFromGAS(gasUrl, monthPrefix, state.settings),
+      pullPayMonthFromGAS(gasUrl, monthPrefix, state.settings),
+    ]);
+
+    let fitCount = 0;
+    let payCount = 0;
+
+    if (fitRes.status === 'fulfilled' && fitRes.value.found) {
+      fitCount = mergePulledFitSessions(fitRes.value.sessions);
+    }
+    if (payRes.status === 'fulfilled' && payRes.value.found) {
+      payCount = mergePulledPayEntries(payRes.value.entries);
+    }
+
+    if (fitCount > 0 || payCount > 0) {
+      renderAll();
+      await splashDonePromise;
+      const parts = [];
+      if (fitCount > 0) parts.push(`FIT ${fitCount} 場`);
+      if (payCount > 0) parts.push(`PAY ${payCount} 筆`);
+      showToast(`已自動同步本月：${parts.join(' · ')}`);
+    }
+  } catch {
+    // Silent when offline on launch
+  }
+}
+
 // ==================== PWA SERVICE WORKER & INIT ====================
 const isNativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
 
@@ -4193,3 +4521,5 @@ if (isNativeApp) {
 }
 
 renderAll();
+runAutoPullOnLaunch();
+checkForAppUpdate({ silent: true });

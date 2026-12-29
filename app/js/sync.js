@@ -19,9 +19,9 @@ export function getMonthlyTabName(dateStr, suffix = 'FIT', includeYear = true) {
 export function formatSetCell(set, isBodyweight) {
   if (!set || (!set.reps && !set.weight)) return '';
   if (isBodyweight || !set.weight) {
-    return `${set.reps}.`;
+    return `${set.reps}下`;
   }
-  return `${set.weight},${set.reps}`;
+  return `${set.weight}×${set.reps}`;
 }
 
 export function sessionToSheetRows(session, includeAux = true) {
@@ -85,7 +85,7 @@ async function postToGAS(webAppUrl, payload, errorPrefix = '同步失敗') {
   const data = await res.json().catch(() => ({ ok: true }));
   if (data.error) {
     if (String(data.error).startsWith('Unknown action: pull')) {
-      throw new Error('試算表的 Apps Script 尚未更新至 v3 雙向同步版，請先貼上新版 Code.gs 並建立新版本部署');
+      throw new Error('試算表的 Apps Script 尚未更新至 v4 雙向同步版，請先貼上新版 Code.gs 並建立新版本部署');
     }
     throw new Error(data.error);
   }
@@ -93,6 +93,9 @@ async function postToGAS(webAppUrl, payload, errorPrefix = '同步失敗') {
 }
 
 export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, settings) {
+  if (settings.readOnlyMode) {
+    throw new Error('目前為唯讀模式，無法上傳寫入試算表');
+  }
   const targetTab = getMonthlyTabName(
     `${monthPrefix}-01`,
     'FIT',
@@ -107,6 +110,7 @@ export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, set
       action: 'syncFitMonth',
       spreadsheetId: settings.spreadsheetId,
       targetTab,
+      writeKey: settings.gasWriteKey || '',
       sessions: monthSessions.map((s) => ({
         id: s.id,
         date: s.date,
@@ -121,6 +125,9 @@ export async function syncFitMonthToGAS(webAppUrl, monthPrefix, allSessions, set
 }
 
 export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, settings) {
+  if (settings.readOnlyMode) {
+    throw new Error('目前為唯讀模式，無法上傳寫入試算表');
+  }
   const targetTab = getMonthlyTabName(
     `${monthPrefix}-01`,
     'PAY',
@@ -137,6 +144,7 @@ export async function syncPayMonthToGAS(webAppUrl, monthPrefix, allPayEntries, s
       spreadsheetId: settings.spreadsheetId,
       targetTab,
       templateTab: 'PAY TEMPLATE',
+      writeKey: settings.gasWriteKey || '',
       entries: monthEntries,
     },
     '記帳同步失敗'

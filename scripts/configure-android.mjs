@@ -59,6 +59,11 @@ function patchManifest() {
   if (!tag.includes('android:turnScreenOn=')) {
     tag = tag.replace(/>$/, '\n            android:turnScreenOn="true">');
   }
+  if (tag.includes('android:windowSoftInputMode=')) {
+    tag = tag.replace(/android:windowSoftInputMode="[^"]*"/, 'android:windowSoftInputMode="adjustResize"');
+  } else {
+    tag = tag.replace(/>$/, '\n            android:windowSoftInputMode="adjustResize">');
+  }
   xml = xml.replace(activityRe, tag);
 
   // Register RestAlarmReceiver and RestAlarmService
@@ -86,6 +91,7 @@ function patchManifest() {
   for (const required of [
     'android:showWhenLocked="true"',
     'android:turnScreenOn="true"',
+    'android:windowSoftInputMode="adjustResize"',
     'android:name=".RestAlarmReceiver"',
     'android:name=".RestAlarmService"',
     'android:foregroundServiceType="mediaPlayback"',

@@ -1,5 +1,5 @@
 /**
- * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v3 雙向整月動態同步版)
+ * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v4 雙向整月動態同步 + × 格式 + 可選寫入密鑰版)
  *
  * 更新方法（網址不會變！不用重新貼回 App）：
  * 1. 開啟試算表 →「擴充功能」→「Apps Script」
@@ -8,17 +8,21 @@
  *    → 版本選「建立新版本」→ 按「部署」即可！
  * （如果是第一次使用，選「部署 → 新增部署作業 → 網頁應用程式 → 執行身分：我 / 存取權：所有人」並複製網址貼進 App 側欄）
  *
- * 功能特色：
- * - 上傳（App → 試算表）：
- *   - FIT：以「整月」為單位同步（例如 26DEC FIT / 27JAN FIT），動態合併「週次 / 日期 / 訓練日 / 備註」
- *   - PAY：以「整月」為單位同步至 YYMMM PAY（保留 PAY TEMPLATE 上方總計公式），依日期原地更新不重複
- * - 拉取（試算表 → App）：
- *   - pullFitMonth：拉取指定月份 FIT 訓練紀錄
- *   - pullPayMonth：拉取指定月份 PAY 記帳紀錄
- *   - pullAll：一次掃描並拉取整份試算表所有月份的 FIT + PAY 分頁
+ * 家人唯讀權限設定（可選）：
+ * - 若想讓家人「只能拉取檢視（Pull）、不能上傳覆蓋（Push）」：
+ *   把下方 WRITE_KEY 改成你的私密字串（例如 var WRITE_KEY = 'mySecret123';）並重新部署新版本。
+ *   - 你自己的 App：側欄填入同樣的「寫入密鑰」即可上傳 + 拉取
+ *   - 家人的 App：不填密鑰並開啟「唯讀檢視模式」，就只能拉取，即使被呼叫寫入也會被這裡擋下！
+ * - 如果留空 ''，代表所有人持有網址皆可讀寫。
  */
 
+var WRITE_KEY = '';
 var MONTH_ABBR_LIST = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+function isWriteAuthorized(payload) {
+  if (!WRITE_KEY) return true;
+  return String(payload && payload.writeKey ? payload.writeKey : '') === String(WRITE_KEY);
+}
 
 function doPost(e) {
   try {
@@ -29,10 +33,16 @@ function doPost(e) {
       : SpreadsheetApp.getActiveSpreadsheet();
 
     if (payload.action === 'syncFitMonth') {
+      if (!isWriteAuthorized(payload)) {
+        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
+      }
       return jsonResponse({ ok: true, result: handleSyncFitMonth(ss, payload) });
     }
 
     if (payload.action === 'syncPayMonth') {
+      if (!isWriteAuthorized(payload)) {
+        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
+      }
       return jsonResponse({ ok: true, result: handleSyncPayMonth(ss, payload) });
     }
 
@@ -50,6 +60,9 @@ function doPost(e) {
 
     // Legacy single-day fallback routes cleanly
     if (payload.action === 'syncWorkout' && payload.session) {
+      if (!isWriteAuthorized(payload)) {
+        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
+      }
       return jsonResponse({
         ok: true,
         result: handleSyncFitMonth(ss, {
@@ -60,6 +73,9 @@ function doPost(e) {
     }
 
     if (payload.action === 'syncPay' && payload.entry) {
+      if (!isWriteAuthorized(payload)) {
+        return jsonResponse({ error: '唯讀權限：無法上傳寫入試算表（寫入密鑰未填或錯誤）', readOnly: true });
+      }
       return jsonResponse({
         ok: true,
         result: handleSyncPayMonth(ss, {
@@ -77,7 +93,11 @@ function doPost(e) {
 }
 
 function doGet() {
-  return jsonResponse({ ok: true, service: 'SyncFit Google Sheets Bridge v3 (Two-Way Monthly Dynamic)' });
+  return jsonResponse({
+    ok: true,
+    service: 'SyncFit Google Sheets Bridge v4 (Two-Way + × + Optional WriteKey)',
+    writeProtected: Boolean(WRITE_KEY),
+  });
 }
 
 function pad2(n) {
@@ -166,14 +186,14 @@ function parseSetCellValue(raw) {
   var s = String(raw || '').trim();
   if (!s) return null;
 
-  // Bodyweight shorthand e.g. "6." or "6"
-  var bwMatch = s.match(/^(\d+)\.$/);
+  // Bodyweight formats e.g. "6下", "6.", or "6"
+  var bwMatch = s.match(/^(\d+)\s*(?:下|\.)?$/);
   if (bwMatch) {
     var bwReps = Number(bwMatch[1]);
     return bwReps > 0 ? { weight: 0, reps: bwReps, done: true, isBw: true } : null;
   }
 
-  // "weight,reps" or "weight*reps" or "weight x reps"
+  // Weighted formats: "47.5×5", "47.5,5", "47.5*5", "47.5x5"
   var pairMatch = s.match(/^(\d+(?:\.\d+)?)\s*[,*xX×]\s*(\d+)$/);
   if (pairMatch) {
     return {
@@ -182,12 +202,6 @@ function parseSetCellValue(raw) {
       done: true,
       isBw: false,
     };
-  }
-
-  // Plain integer treated as bodyweight reps
-  if (/^\d+$/.test(s)) {
-    var plainReps = Number(s);
-    return plainReps > 0 ? { weight: 0, reps: plainReps, done: true, isBw: true } : null;
   }
 
   return null;
