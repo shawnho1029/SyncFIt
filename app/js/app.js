@@ -1,9 +1,15 @@
 import {
   STORAGE_KEY,
+  LEGACY_STORAGE_KEY,
+  LEGACY_SEED_SESSION_IDS,
+  LEGACY_SEED_PAY_IDS,
   CATEGORY_META,
   DAY_COLORS,
+  DAY_COLOR_PALETTE,
   INITIAL_EXERCISES,
   INITIAL_TEMPLATES,
+  INITIAL_LIBRARY_PACKS,
+  INITIAL_PLAN_PACKS,
   INITIAL_TIMER_PRESETS,
   INITIAL_SESSIONS,
   INITIAL_PAY_ENTRIES,
@@ -50,41 +56,200 @@ function escapeHtml(str) {
     .replaceAll('"', '&quot;');
 }
 
-// ==================== STATE ====================
+// ==================== STATE & DECOUPLED PACKS ====================
+function backfillTemplateSnapshots(planPacks, libraryPacks) {
+  const lookup = {};
+  for (const pack of libraryPacks || []) {
+    for (const ex of pack.exercises || []) {
+      if (ex && ex.id && !lookup[ex.id]) {
+        lookup[ex.id] = ex;
+      }
+    }
+  }
+  for (const ex of INITIAL_EXERCISES) {
+    if (!lookup[ex.id]) lookup[ex.id] = ex;
+  }
+  for (const p of planPacks || []) {
+    for (const tpl of p.templates || []) {
+      tpl.items = (tpl.items || []).map((item) => {
+        const ref = lookup[item.exerciseId];
+        if (!ref) return item;
+        return {
+          ...item,
+          name: item.name || ref.name,
+          category: item.category || ref.category,
+          isBodyweight:
+            typeof item.isBodyweight === 'boolean' ? item.isBodyweight : Boolean(ref.isBodyweight),
+          workingWeight:
+            typeof item.workingWeight === 'number'
+              ? item.workingWeight
+              : Number(ref.workingWeight) || 0,
+        };
+      });
+    }
+  }
+}
+
+function normalizeState(parsed = {}) {
+  const libraryPacks =
+    Array.isArray(parsed.libraryPacks) && parsed.libraryPacks.length > 0
+      ? clone(parsed.libraryPacks).map((p, idx) => ({
+          id: p.id || `lib_${Date.now()}_${idx}`,
+          name: p.name || `動作庫 ${idx + 1}`,
+          isDefault: Boolean(p.isDefault),
+          exercises: Array.isArray(p.exercises) ? p.exercises : [],
+        }))
+      : [
+          {
+            id: 'lib_default',
+            name: '推拉二分（預設）',
+            isDefault: true,
+            exercises: Array.isArray(parsed.exercises)
+              ? clone(parsed.exercises)
+              : clone(INITIAL_EXERCISES),
+          },
+        ];
+
+  const planPacks =
+    Array.isArray(parsed.planPacks) && parsed.planPacks.length > 0
+      ? clone(parsed.planPacks).map((p, idx) => ({
+          id: p.id || `plan_${Date.now()}_${idx}`,
+          name: p.name || `課表 ${idx + 1}`,
+          isDefault: Boolean(p.isDefault),
+          templates:
+            Array.isArray(p.templates) && p.templates.length > 0
+              ? p.templates
+              : [{ id: 'Day 1', name: 'Day 1', color: DAY_COLOR_PALETTE[0], items: [] }],
+        }))
+      : [
+          {
+            id: 'plan_default',
+            name: '推拉二分（預設）',
+            isDefault: true,
+            templates:
+              Array.isArray(parsed.templates) && parsed.templates.length > 0
+                ? clone(parsed.templates)
+                : clone(INITIAL_TEMPLATES),
+          },
+        ];
+
+  backfillTemplateSnapshots(planPacks, libraryPacks);
+
+  const activeLibraryPackId = libraryPacks.some((p) => p.id === parsed.activeLibraryPackId)
+    ? parsed.activeLibraryPackId
+    : libraryPacks[0].id;
+  const activePlanPackId = planPacks.some((p) => p.id === parsed.activePlanPackId)
+    ? parsed.activePlanPackId
+    : planPacks[0].id;
+
+  const activeLib = libraryPacks.find((p) => p.id === activeLibraryPackId) || libraryPacks[0];
+  const activePlan = planPacks.find((p) => p.id === activePlanPackId) || planPacks[0];
+
+  return {
+    libraryPacks,
+    activeLibraryPackId: activeLib.id,
+    planPacks,
+    activePlanPackId: activePlan.id,
+    exercises: activeLib.exercises,
+    templates: activePlan.templates,
+    penggeRules: parsed.penggeRules ? clone(parsed.penggeRules) : clone(DEFAULT_PENGGE_RULES),
+    timerPresets: Array.isArray(parsed.timerPresets)
+      ? clone(parsed.timerPresets)
+      : clone(INITIAL_TIMER_PRESETS),
+    sessions: Array.isArray(parsed.sessions) ? clone(parsed.sessions) : clone(INITIAL_SESSIONS),
+    payEntries: Array.isArray(parsed.payEntries)
+      ? clone(parsed.payEntries)
+      : clone(INITIAL_PAY_ENTRIES),
+    settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
+    activeDraft: parsed.activeDraft ? clone(parsed.activeDraft) : null,
+  };
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        exercises: parsed.exercises || clone(INITIAL_EXERCISES),
-        templates: parsed.templates || clone(INITIAL_TEMPLATES),
-        penggeRules: parsed.penggeRules || clone(DEFAULT_PENGGE_RULES),
-        timerPresets: parsed.timerPresets || clone(INITIAL_TIMER_PRESETS),
-        sessions: parsed.sessions || clone(INITIAL_SESSIONS),
-        payEntries: parsed.payEntries || clone(INITIAL_PAY_ENTRIES),
-        settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
-        activeDraft: parsed.activeDraft || null,
-      };
+      return normalizeState(JSON.parse(raw));
+    }
+
+    // One-time seamless migration from legacy v4: strip sample logs, keep user settings & real data
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      const cleanedSessions = Array.isArray(legacy.sessions)
+        ? legacy.sessions.filter((s) => s && !LEGACY_SEED_SESSION_IDS.has(s.id))
+        : [];
+      const cleanedPay = Array.isArray(legacy.payEntries)
+        ? legacy.payEntries.filter((p) => p && !LEGACY_SEED_PAY_IDS.has(p.id))
+        : [];
+      const cleanedDraft =
+        legacy.activeDraft &&
+        legacy.activeDraft.editingSessionId &&
+        LEGACY_SEED_SESSION_IDS.has(legacy.activeDraft.editingSessionId)
+          ? null
+          : legacy.activeDraft || null;
+
+      const migrated = normalizeState({
+        ...legacy,
+        sessions: cleanedSessions,
+        payEntries: cleanedPay,
+        activeDraft: cleanedDraft,
+      });
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      } catch {
+        // Ignore storage write errors
+      }
+      return migrated;
     }
   } catch (e) {
     console.warn('Failed to parse state, resetting:', e);
   }
-  return {
-    exercises: clone(INITIAL_EXERCISES),
-    templates: clone(INITIAL_TEMPLATES),
-    penggeRules: clone(DEFAULT_PENGGE_RULES),
-    timerPresets: clone(INITIAL_TIMER_PRESETS),
-    sessions: clone(INITIAL_SESSIONS),
-    payEntries: clone(INITIAL_PAY_ENTRIES),
-    settings: clone(INITIAL_SETTINGS),
+
+  return normalizeState({
+    libraryPacks: INITIAL_LIBRARY_PACKS,
+    activeLibraryPackId: INITIAL_LIBRARY_PACKS[0].id,
+    planPacks: INITIAL_PLAN_PACKS,
+    activePlanPackId: INITIAL_PLAN_PACKS[0].id,
+    sessions: INITIAL_SESSIONS,
+    payEntries: INITIAL_PAY_ENTRIES,
+    settings: INITIAL_SETTINGS,
     activeDraft: null,
-  };
+  });
 }
 
 let state = loadState();
 
+function getActiveLibraryPack() {
+  let pack = state.libraryPacks.find((p) => p.id === state.activeLibraryPackId);
+  if (!pack) {
+    pack = state.libraryPacks[0];
+    if (pack) state.activeLibraryPackId = pack.id;
+  }
+  return pack;
+}
+
+function getActivePlanPack() {
+  let pack = state.planPacks.find((p) => p.id === state.activePlanPackId);
+  if (!pack) {
+    pack = state.planPacks[0];
+    if (pack) state.activePlanPackId = pack.id;
+  }
+  return pack;
+}
+
+function syncActivePackPointers() {
+  const libPack = getActiveLibraryPack();
+  const planPack = getActivePlanPack();
+  if (libPack) state.exercises = libPack.exercises;
+  if (planPack) state.templates = planPack.templates;
+}
+
 function saveState() {
+  const libPack = getActiveLibraryPack();
+  const planPack = getActivePlanPack();
+  if (libPack) libPack.exercises = state.exercises;
+  if (planPack) planPack.templates = state.templates;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {
@@ -94,8 +259,42 @@ function saveState() {
 
 function getExercisesById() {
   const map = {};
-  for (const ex of state.exercises) map[ex.id] = ex;
+  for (const pack of state.libraryPacks || []) {
+    for (const ex of pack.exercises || []) {
+      if (ex && ex.id && !map[ex.id]) map[ex.id] = ex;
+    }
+  }
+  // Active library pack always takes precedence
+  for (const ex of state.exercises || []) {
+    if (ex && ex.id) map[ex.id] = ex;
+  }
   return map;
+}
+
+function getDayColor(dayType) {
+  const activeTpl = (state.templates || []).find((t) => t.id === dayType || t.name === dayType);
+  if (activeTpl?.color) return activeTpl.color;
+  for (const pack of state.planPacks || []) {
+    const found = (pack.templates || []).find((t) => t.id === dayType || t.name === dayType);
+    if (found?.color) return found.color;
+  }
+  if (DAY_COLORS[dayType]) return DAY_COLORS[dayType];
+  let hash = 0;
+  const s = String(dayType || '');
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return DAY_COLOR_PALETTE[hash % DAY_COLOR_PALETTE.length];
+}
+
+function formatShortDayLabel(dayType) {
+  const s = String(dayType || '').trim();
+  if (!s) return '練';
+  if (s.startsWith('PUSH ')) return s.replace('PUSH ', '推');
+  if (s.startsWith('PULL ')) return s.replace('PULL ', '拉');
+  if (s.startsWith('UPPER ')) return s.replace('UPPER ', '上');
+  if (s.startsWith('LOWER ')) return s.replace('LOWER ', '下');
+  return s.length > 4 ? s.slice(0, 4) : s;
 }
 
 function createDraftForDay(dayType, date = todayISO(), week = state.settings.currentWeek, cycleSelection = null) {
@@ -106,12 +305,14 @@ function createDraftForDay(dayType, date = todayISO(), week = state.settings.cur
     sqPhase: 'none',
     sqStageId: 'SQ1',
   };
-  const exercises = buildWorkoutFromTemplate(tpl, getExercisesById(), state.penggeRules, sel);
+  const exercises = tpl
+    ? buildWorkoutFromTemplate(tpl, getExercisesById(), state.penggeRules, sel)
+    : [];
   return {
     editingSessionId: null,
     date,
     week,
-    dayType: tpl.id,
+    dayType: tpl ? tpl.id : 'Day 1',
     cycleSelection: sel,
     note: '',
     exercises,
@@ -119,7 +320,11 @@ function createDraftForDay(dayType, date = todayISO(), week = state.settings.cur
 }
 
 if (!state.activeDraft) {
-  state.activeDraft = createDraftForDay('PUSH A', todayISO(), state.settings.currentWeek);
+  state.activeDraft = createDraftForDay(
+    state.templates[0]?.id || 'Day 1',
+    todayISO(),
+    state.settings.currentWeek
+  );
   saveState();
 }
 
@@ -134,6 +339,9 @@ function createEmptyPayDraft(date = todayISO()) {
   };
 }
 
+const initToday = todayISO();
+const [initYear, initMonth] = initToday.split('-').map(Number);
+
 // UI transient state
 const ui = {
   activeModule: 'fit',
@@ -144,12 +352,12 @@ const ui = {
   lastCheckedExId: null,
   // Calendar state
   calMode: 'month',
-  calYear: 2026,
-  calMonth: 11,
-  calSelectedDate: '2026-12-28',
+  calYear: initYear,
+  calMonth: initMonth - 1,
+  calSelectedDate: initToday,
   // Plan editor state
   planSubTab: 'templates',
-  planSelectedDayId: state.templates[0]?.id || 'PUSH A',
+  planSelectedDayId: state.templates[0]?.id || 'Day 1',
   planSimBpPhase: 'none',
   planSimBpStage: 'BP1',
   planSimSqPhase: 'none',
@@ -1093,7 +1301,7 @@ function mergePulledFitSessions(pulledSessions) {
       id: `log_${raw.date.replaceAll('-', '_')}`,
       date: raw.date,
       week: Number(raw.week) || 1,
-      dayType: raw.dayType || 'PUSH A',
+      dayType: raw.dayType || state.templates[0]?.id || 'Day 1',
       cycleTags: parseCycleCodesToTags(raw.cycleCodes),
       synced: true,
       note: raw.note || '',
@@ -1249,7 +1457,11 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {})
   function renderPickerBody(body) {
     const cats = ['main', 'variant', 'aux'];
     const filtered = state.exercises.filter((e) => e.category === activeCat);
+    const activeLibPack = getActiveLibraryPack();
     body.innerHTML = `
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:8px;">
+        目前動作庫：<strong style="color:#B6C4FF;">${escapeHtml(activeLibPack?.name || '')}</strong>
+      </div>
       <div class="filter-pills">
         ${cats
           .map(
@@ -1260,17 +1472,21 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {})
         ${allowClear ? `<button class="filter-pill" data-clear-pick="1" style="margin-left:auto;color:var(--red);border-color:rgba(248,113,113,0.35);">清除</button>` : ''}
       </div>
       <div>
-        ${filtered
-          .map(
-            (ex) => `
+        ${
+          filtered.length > 0
+            ? filtered
+                .map(
+                  (ex) => `
           <div class="pick-row" data-ex-id="${ex.id}">
             <strong>${escapeHtml(ex.name)}</strong>
             <span class="tabular" style="font-size:12.5px;color:var(--text-dim);">
               ${ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`} · ${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
             </span>
           </div>`
-          )
-          .join('')}
+                )
+                .join('')
+            : `<div style="text-align:center;color:var(--text-dim);font-size:13px;padding:18px 8px;">此分類尚無動作，可至「動作庫」新增或切換動作庫方案。</div>`
+        }
       </div>
     `;
 
@@ -1436,8 +1652,8 @@ function buildMonthCalendarHtml(sessionsByDate) {
     let pills = '';
     if (logs.length > 0) {
       const first = logs[0];
-      const c = DAY_COLORS[first.dayType] || '#738BFF';
-      const shortDay = first.dayType.replace('PUSH ', '推').replace('PULL ', '拉');
+      const c = getDayColor(first.dayType);
+      const shortDay = formatShortDayLabel(first.dayType);
       pills += `<span class="cal-pill" style="background:${c}28;color:${c};">${escapeHtml(shortDay)}</span>`;
       const allTags = logs.flatMap((l) => l.cycleTags || []);
       if (allTags.length > 0) {
@@ -1633,7 +1849,7 @@ function buildYearCalendarHtml(sessionsByDate) {
       const logs = sessionsByDate[iso] || [];
       if (logs.length > 0) {
         count += logs.length;
-        const c = DAY_COLORS[logs[0].dayType] || '#738BFF';
+        const c = getDayColor(logs[0].dayType);
         dots += `<span class="mini-dot" style="background:${c};"></span>`;
       } else {
         dots += `<span class="mini-dot"></span>`;
@@ -1732,6 +1948,7 @@ function buildTemplateEditorHtml() {
     ui.planSelectedDayId = state.templates[0]?.id;
   }
   const tpl = state.templates.find((t) => t.id === ui.planSelectedDayId) || state.templates[0];
+  const activePlanPack = getActivePlanPack();
   const byId = getExercisesById();
 
   const simSel = {
@@ -1740,16 +1957,26 @@ function buildTemplateEditorHtml() {
     sqPhase: ui.planSimSqPhase,
     sqStageId: ui.planSimSqStage,
   };
-  const simBuilt = buildWorkoutFromTemplate(tpl, byId, state.penggeRules, simSel);
+  const simBuilt = tpl ? buildWorkoutFromTemplate(tpl, byId, state.penggeRules, simSel) : [];
   const simSets = simBuilt.reduce((a, x) => a + x.sets.length, 0);
-  const baseSets = tpl.items.reduce((a, x) => a + (Number(x.sets) || 0), 0);
+  const baseSets = (tpl?.items || []).reduce((a, x) => a + (Number(x.sets) || 0), 0);
 
-  const itemsHtml = tpl.items
-    .map((item, idx) => {
-      const lib = byId[item.exerciseId];
-      if (!lib) return '';
-      const cat = CATEGORY_META[lib.category] || CATEGORY_META.aux;
-      return `
+  const itemsHtml =
+    tpl && tpl.items.length > 0
+      ? tpl.items
+          .map((item, idx) => {
+            const lib =
+              byId[item.exerciseId] ||
+              (item.name
+                ? {
+                    name: item.name,
+                    category: item.category || 'aux',
+                    defaultRestSec: item.restSec || 120,
+                  }
+                : null);
+            if (!lib) return '';
+            const cat = CATEGORY_META[lib.category] || CATEGORY_META.aux;
+            return `
         <div class="plan-item-card" data-drag-idx="${idx}">
           <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
           <div class="plan-item-main">
@@ -1769,10 +1996,22 @@ function buildTemplateEditorHtml() {
           </div>
         </div>
       `;
-    })
-    .join('');
+          })
+          .join('')
+      : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">此訓練日尚未加入動作</div>`;
 
   return `
+    <div class="pack-bar">
+      <div class="pack-bar-info">
+        <div class="pack-bar-title-row">
+          <span class="badge badge-main">課表方案</span>
+          <span class="pack-bar-name">${escapeHtml(activePlanPack?.name || '課表')}</span>
+        </div>
+        <div class="pack-bar-meta tabular">${state.templates.length} 個訓練日 · 共 ${state.planPacks.length} 套方案</div>
+      </div>
+      <button class="btn btn-sm btn-secondary" id="btnManagePlanPacks">切換 / 管理</button>
+    </div>
+
     <div class="card card-compact">
       <div class="day-pill-row" style="margin-bottom:10px;">
         ${state.templates
@@ -1782,10 +2021,11 @@ function buildTemplateEditorHtml() {
           )
           .join('')}
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-dim);">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-dim);gap:6px;">
         <span class="tabular">預設 <strong style="color:var(--text);">${baseSets}</strong> 組</span>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
           <button class="btn btn-sm btn-secondary" id="btnAddNewTpl">${ICONS.plus(13)} 新增</button>
+          <button class="btn btn-sm btn-secondary" id="btnRenameTpl">${ICONS.edit(13)} 改名</button>
           <button class="btn btn-sm btn-danger" id="btnDeleteTpl" ${state.templates.length <= 1 ? 'disabled' : ''}>${ICONS.trash(13)} 刪除</button>
         </div>
       </div>
@@ -1822,8 +2062,235 @@ function buildTemplateEditorHtml() {
   `;
 }
 
+function buildPlanPackTemplatesFromPreset(preset) {
+  if (preset === 'clone_current') return clone(state.templates);
+  if (preset === 'clone_default') return clone(INITIAL_TEMPLATES);
+  if (preset === 'ppl') {
+    return [
+      { id: 'PUSH', name: 'PUSH', color: DAY_COLOR_PALETTE[0], items: [] },
+      { id: 'PULL', name: 'PULL', color: DAY_COLOR_PALETTE[1], items: [] },
+      { id: 'LEGS', name: 'LEGS', color: DAY_COLOR_PALETTE[3], items: [] },
+    ];
+  }
+  if (preset === 'ul') {
+    return [
+      { id: 'UPPER A', name: 'UPPER A', color: DAY_COLOR_PALETTE[0], items: [] },
+      { id: 'LOWER A', name: 'LOWER A', color: DAY_COLOR_PALETTE[1], items: [] },
+      { id: 'UPPER B', name: 'UPPER B', color: DAY_COLOR_PALETTE[2], items: [] },
+      { id: 'LOWER B', name: 'LOWER B', color: DAY_COLOR_PALETTE[3], items: [] },
+    ];
+  }
+  return [{ id: 'Day 1', name: 'Day 1', color: DAY_COLOR_PALETTE[0], items: [] }];
+}
+
+function applyPlanPack(packId) {
+  const target = state.planPacks.find((p) => p.id === packId);
+  if (!target) return;
+  state.activePlanPackId = target.id;
+  syncActivePackPointers();
+  ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
+
+  // If current draft is untouched (no completed sets & not editing history), sync it to new pack's Day 1
+  const draft = state.activeDraft;
+  const hasDoneSet = (draft?.exercises || []).some((ex) => (ex.sets || []).some((s) => s.done));
+  if (!draft?.editingSessionId && !hasDoneSet) {
+    state.activeDraft = createDraftForDay(
+      state.templates[0]?.id || 'Day 1',
+      draft?.date || todayISO(),
+      draft?.week || state.settings.currentWeek
+    );
+  }
+  saveState();
+  renderAll();
+  showToast(`已套用課表方案「${target.name}」`);
+}
+
+function openRenamePackSheet(title, currentName, onSave, onCancel) {
+  openSheet(
+    title,
+    `
+      <div class="field-group">
+        <label class="field-label">方案名稱</label>
+        <input type="text" id="renamePackInput" value="${escapeHtml(currentName)}" />
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <button class="btn btn-secondary" style="flex:1;" id="btnCancelRenamePack">取消</button>
+        <button class="btn btn-primary" style="flex:1;" id="btnSaveRenamePack">儲存名稱</button>
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btnCancelRenamePack').addEventListener('click', () => {
+        if (onCancel) onCancel();
+        else closeSheet();
+      });
+      body.querySelector('#btnSaveRenamePack').addEventListener('click', () => {
+        const nextName = body.querySelector('#renamePackInput').value.trim();
+        if (!nextName) {
+          showToast('請輸入方案名稱');
+          return;
+        }
+        onSave(nextName);
+      });
+    }
+  );
+}
+
+function openPlanPacksSheet() {
+  function renderBody(body) {
+    body.innerHTML = `
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:10px;">
+        課表方案與動作庫完全獨立，切換時不會更動你的動作庫。
+      </div>
+      <div>
+        ${state.planPacks
+          .map((p) => {
+            const isActive = p.id === state.activePlanPackId;
+            const dayPreview = (p.templates || []).map((t) => t.name).join(' · ') || '空方案';
+            return `
+              <div class="pack-row ${isActive ? 'active' : ''}">
+                <div class="pack-row-main">
+                  <div class="pack-row-title">
+                    <span>${escapeHtml(p.name)}</span>
+                    ${isActive ? `<span class="badge badge-main">使用中</span>` : ''}
+                  </div>
+                  <div class="pack-row-meta tabular">${(p.templates || []).length} 個訓練日 · ${escapeHtml(dayPreview)}</div>
+                </div>
+                <div class="pack-row-actions">
+                  ${
+                    isActive
+                      ? ''
+                      : `<button class="btn btn-sm btn-primary" data-pp-apply="${p.id}">套用</button>`
+                  }
+                  <button class="mini-icon-btn" data-pp-dup="${p.id}" title="複製" aria-label="複製">${ICONS.copy(14)}</button>
+                  <button class="mini-icon-btn" data-pp-rename="${p.id}" title="改名" aria-label="改名">${ICONS.edit(14)}</button>
+                  <button class="mini-icon-btn" data-pp-del="${p.id}" title="刪除" aria-label="刪除" ${state.planPacks.length <= 1 ? 'disabled style="opacity:0.35;"' : ''}>${ICONS.trash(14)}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="pack-create-card">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">新增課表方案</div>
+        <div class="field-group">
+          <label class="field-label">名稱</label>
+          <input type="text" id="newPlanPackName" placeholder="例：推拉腿 PPL / 上下肢 UL" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">起始範本</label>
+          <select id="newPlanPackPreset">
+            <option value="blank">空白開始（Day 1）</option>
+            <option value="clone_current">複製目前課表</option>
+            <option value="ppl">推拉腿範本（PUSH / PULL / LEGS）</option>
+            <option value="ul">上下肢範本（UPPER A/B / LOWER A/B）</option>
+            <option value="clone_default">複製預設課表（推拉二分）</option>
+          </select>
+        </div>
+        <button class="btn btn-primary btn-block" id="btnCreatePlanPack">${ICONS.plus(14)} 建立並套用</button>
+      </div>
+    `;
+
+    body.querySelectorAll('[data-pp-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyPlanPack(btn.dataset.ppApply);
+        closeSheet();
+      });
+    });
+
+    body.querySelectorAll('[data-pp-dup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = state.planPacks.find((p) => p.id === btn.dataset.ppDup);
+        if (!src) return;
+        const copy = {
+          id: `plan_${Date.now()}`,
+          name: `${src.name} (複製)`,
+          isDefault: false,
+          templates: clone(src.templates),
+        };
+        state.planPacks.push(copy);
+        saveState();
+        renderBody(body);
+        renderMain();
+        showToast(`已複製「${copy.name}」`);
+      });
+    });
+
+    body.querySelectorAll('[data-pp-rename]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = state.planPacks.find((p) => p.id === btn.dataset.ppRename);
+        if (!src) return;
+        openRenamePackSheet(
+          '重新命名課表方案',
+          src.name,
+          (nextName) => {
+            src.name = nextName;
+            saveState();
+            renderMain();
+            openPlanPacksSheet();
+            showToast('已更新方案名稱');
+          },
+          () => openPlanPacksSheet()
+        );
+      });
+    });
+
+    body.querySelectorAll('[data-pp-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.planPacks.length <= 1) {
+          showToast('至少需保留一套課表方案');
+          return;
+        }
+        const src = state.planPacks.find((p) => p.id === btn.dataset.ppDel);
+        if (!src) return;
+        openConfirmSheet(
+          '刪除課表方案',
+          `確定刪除課表方案「${src.name}」？此操作無法復原。`,
+          '確定刪除',
+          () => {
+            state.planPacks = state.planPacks.filter((p) => p.id !== src.id);
+            if (state.activePlanPackId === src.id) {
+              state.activePlanPackId = state.planPacks[0].id;
+              syncActivePackPointers();
+              ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
+            }
+            saveState();
+            renderAll();
+            showToast(`已刪除「${src.name}」`);
+          }
+        );
+      });
+    });
+
+    body.querySelector('#btnCreatePlanPack').addEventListener('click', () => {
+      const name = body.querySelector('#newPlanPackName').value.trim();
+      if (!name) {
+        showToast('請輸入課表方案名稱');
+        return;
+      }
+      const preset = body.querySelector('#newPlanPackPreset').value;
+      const newPack = {
+        id: `plan_${Date.now()}`,
+        name,
+        isDefault: false,
+        templates: buildPlanPackTemplatesFromPreset(preset),
+      };
+      backfillTemplateSnapshots([newPack], state.libraryPacks);
+      state.planPacks.push(newPack);
+      applyPlanPack(newPack.id);
+      closeSheet();
+    });
+  }
+
+  openSheet('課表方案管理', '', renderBody);
+}
+
 function bindTemplateEditorEvents() {
   const tpl = state.templates.find((t) => t.id === ui.planSelectedDayId) || state.templates[0];
+
+  document.getElementById('btnManagePlanPacks').addEventListener('click', () => {
+    openPlanPacksSheet();
+  });
 
   const listEl = document.getElementById('planItemsList');
   attachDragReorder(listEl, {
@@ -1868,7 +2335,7 @@ function bindTemplateEditorEvents() {
     b.addEventListener('click', () => {
       const idx = Number(b.dataset.tplEdit);
       const item = tpl.items[idx];
-      const lib = getExercisesById()[item.exerciseId];
+      const lib = getExercisesById()[item.exerciseId] || item;
       openSheet(
         lib?.name || '編輯',
         `
@@ -1906,6 +2373,10 @@ function bindTemplateEditorEvents() {
     openCategoryExercisePicker((libEx) => {
       tpl.items.push({
         exerciseId: libEx.id,
+        name: libEx.name,
+        category: libEx.category,
+        isBodyweight: Boolean(libEx.isBodyweight),
+        workingWeight: Number(libEx.workingWeight) || 0,
         sets: libEx.defaultSets || 3,
         reps: libEx.defaultReps || 8,
         restSec: libEx.defaultRestSec || 120,
@@ -1951,12 +2422,47 @@ function bindTemplateEditorEvents() {
             showToast('已有相同名稱');
             return;
           }
-          state.templates.push({ id: name, name, color: '#FBBF24', items: [] });
+          const color = DAY_COLOR_PALETTE[state.templates.length % DAY_COLOR_PALETTE.length];
+          state.templates.push({ id: name, name, color, items: [] });
           ui.planSelectedDayId = name;
           saveState();
           closeSheet();
           renderMain();
           showToast(`已建立 ${name}`);
+        });
+      }
+    );
+  });
+
+  document.getElementById('btnRenameTpl').addEventListener('click', () => {
+    openSheet(
+      '重新命名訓練日',
+      `
+        <div class="field-group">
+          <label class="field-label">名稱</label>
+          <input type="text" id="renameTplInput" value="${escapeHtml(tpl.name)}" />
+        </div>
+        <button class="btn btn-primary btn-block" id="btnRenameTplConfirm">儲存</button>
+      `,
+      (body) => {
+        body.querySelector('#btnRenameTplConfirm').addEventListener('click', () => {
+          const nextName = body.querySelector('#renameTplInput').value.trim();
+          if (!nextName) return;
+          if (nextName !== tpl.id && state.templates.some((t) => t.id === nextName)) {
+            showToast('已有相同名稱');
+            return;
+          }
+          const oldId = tpl.id;
+          tpl.id = nextName;
+          tpl.name = nextName;
+          ui.planSelectedDayId = nextName;
+          if (state.activeDraft?.dayType === oldId) {
+            state.activeDraft.dayType = nextName;
+          }
+          saveState();
+          closeSheet();
+          renderMain();
+          showToast(`已改名為 ${nextName}`);
         });
       }
     );
@@ -2316,28 +2822,195 @@ function bindPenggeRulesEvents() {
   });
 }
 
+function openLibraryPacksSheet() {
+  function renderBody(body) {
+    body.innerHTML = `
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:10px;">
+        動作庫方案與課表完全獨立；畫面與選動作時只會顯示目前套用的一套動作庫。
+      </div>
+      <div>
+        ${state.libraryPacks
+          .map((p) => {
+            const isActive = p.id === state.activeLibraryPackId;
+            return `
+              <div class="pack-row ${isActive ? 'active' : ''}">
+                <div class="pack-row-main">
+                  <div class="pack-row-title">
+                    <span>${escapeHtml(p.name)}</span>
+                    ${isActive ? `<span class="badge badge-main">使用中</span>` : ''}
+                  </div>
+                  <div class="pack-row-meta tabular">${(p.exercises || []).length} 個動作</div>
+                </div>
+                <div class="pack-row-actions">
+                  ${
+                    isActive
+                      ? ''
+                      : `<button class="btn btn-sm btn-primary" data-lp-apply="${p.id}">套用</button>`
+                  }
+                  <button class="mini-icon-btn" data-lp-dup="${p.id}" title="複製" aria-label="複製">${ICONS.copy(14)}</button>
+                  <button class="mini-icon-btn" data-lp-rename="${p.id}" title="改名" aria-label="改名">${ICONS.edit(14)}</button>
+                  <button class="mini-icon-btn" data-lp-del="${p.id}" title="刪除" aria-label="刪除" ${state.libraryPacks.length <= 1 ? 'disabled style="opacity:0.35;"' : ''}>${ICONS.trash(14)}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="pack-create-card">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">新增動作庫方案</div>
+        <div class="field-group">
+          <label class="field-label">名稱</label>
+          <input type="text" id="newLibPackName" placeholder="例：三分化動作庫 / 居家啞鈴" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">起始內容</label>
+          <select id="newLibPackPreset">
+            <option value="blank">空白動作庫（0 個動作）</option>
+            <option value="clone_current">複製目前動作庫</option>
+            <option value="clone_default">複製預設動作庫（推拉二分 23 項）</option>
+          </select>
+        </div>
+        <button class="btn btn-primary btn-block" id="btnCreateLibPack">${ICONS.plus(14)} 建立並套用</button>
+      </div>
+    `;
+
+    body.querySelectorAll('[data-lp-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = state.libraryPacks.find((p) => p.id === btn.dataset.lpApply);
+        if (!target) return;
+        state.activeLibraryPackId = target.id;
+        syncActivePackPointers();
+        ui.expandedLibIds.clear();
+        saveState();
+        closeSheet();
+        renderMain();
+        showToast(`已套用動作庫「${target.name}」`);
+      });
+    });
+
+    body.querySelectorAll('[data-lp-dup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = state.libraryPacks.find((p) => p.id === btn.dataset.lpDup);
+        if (!src) return;
+        const copy = {
+          id: `lib_${Date.now()}`,
+          name: `${src.name} (複製)`,
+          isDefault: false,
+          exercises: clone(src.exercises),
+        };
+        state.libraryPacks.push(copy);
+        saveState();
+        renderBody(body);
+        renderMain();
+        showToast(`已複製「${copy.name}」`);
+      });
+    });
+
+    body.querySelectorAll('[data-lp-rename]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = state.libraryPacks.find((p) => p.id === btn.dataset.lpRename);
+        if (!src) return;
+        openRenamePackSheet(
+          '重新命名動作庫方案',
+          src.name,
+          (nextName) => {
+            src.name = nextName;
+            saveState();
+            renderMain();
+            openLibraryPacksSheet();
+            showToast('已更新方案名稱');
+          },
+          () => openLibraryPacksSheet()
+        );
+      });
+    });
+
+    body.querySelectorAll('[data-lp-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.libraryPacks.length <= 1) {
+          showToast('至少需保留一套動作庫方案');
+          return;
+        }
+        const src = state.libraryPacks.find((p) => p.id === btn.dataset.lpDel);
+        if (!src) return;
+        openConfirmSheet(
+          '刪除動作庫方案',
+          `確定刪除動作庫「${src.name}」？已加入課表的動作仍會保留基本資訊。`,
+          '確定刪除',
+          () => {
+            state.libraryPacks = state.libraryPacks.filter((p) => p.id !== src.id);
+            if (state.activeLibraryPackId === src.id) {
+              state.activeLibraryPackId = state.libraryPacks[0].id;
+              syncActivePackPointers();
+              ui.expandedLibIds.clear();
+            }
+            saveState();
+            renderMain();
+            showToast(`已刪除「${src.name}」`);
+          }
+        );
+      });
+    });
+
+    body.querySelector('#btnCreateLibPack').addEventListener('click', () => {
+      const name = body.querySelector('#newLibPackName').value.trim();
+      if (!name) {
+        showToast('請輸入動作庫名稱');
+        return;
+      }
+      const preset = body.querySelector('#newLibPackPreset').value;
+      const exercises =
+        preset === 'clone_current'
+          ? clone(state.exercises)
+          : preset === 'clone_default'
+            ? clone(INITIAL_EXERCISES)
+            : [];
+      const newPack = {
+        id: `lib_${Date.now()}`,
+        name,
+        isDefault: false,
+        exercises,
+      };
+      state.libraryPacks.push(newPack);
+      state.activeLibraryPackId = newPack.id;
+      syncActivePackPointers();
+      ui.expandedLibIds.clear();
+      saveState();
+      closeSheet();
+      renderMain();
+      showToast(`已建立並套用「${newPack.name}」`);
+    });
+  }
+
+  openSheet('動作庫方案管理', '', renderBody);
+}
+
 // ==================== TAB 4: LIBRARY VIEW ====================
 function renderLibraryView() {
+  const activeLibPack = getActiveLibraryPack();
   const filtered =
     ui.libFilter === 'all'
       ? state.exercises
       : state.exercises.filter((e) => e.category === ui.libFilter);
 
-  const cardsHtml = filtered
-    .map((ex, idx) => {
-      const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
-      const expanded = ui.expandedLibIds.has(ex.id);
-      const weightText = ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`;
+  const cardsHtml =
+    filtered.length > 0
+      ? filtered
+          .map((ex, idx) => {
+            const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
+            const expanded = ui.expandedLibIds.has(ex.id);
+            const weightText = ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight)}kg`;
 
-      let detailHtml = '';
-      if (expanded) {
-        const metrics = calculateMetrics(
-          ex.workingWeight,
-          ex.defaultSets,
-          ex.defaultReps,
-          state.settings.plateStep
-        );
-        detailHtml = `
+            let detailHtml = '';
+            if (expanded) {
+              const metrics = calculateMetrics(
+                ex.workingWeight,
+                ex.defaultSets,
+                ex.defaultReps,
+                state.settings.plateStep
+              );
+              detailHtml = `
           <div class="lib-detail-pane" data-no-drag>
             ${
               !ex.isBodyweight && metrics.e1rm
@@ -2375,9 +3048,9 @@ function renderLibraryView() {
             </div>
           </div>
         `;
-      }
+            }
 
-      return `
+            return `
         <div class="lib-card ${expanded ? 'expanded' : ''}" data-lib-id="${ex.id}" data-drag-idx="${idx}">
           <div class="lib-summary-row">
             <div class="lib-summary-left">
@@ -2393,10 +3066,22 @@ function renderLibraryView() {
           ${detailHtml}
         </div>
       `;
-    })
-    .join('');
+          })
+          .join('')
+      : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">此動作庫目前無動作，可點右上角「+ 動作」新增或切換動作庫方案。</div>`;
 
   mainView.innerHTML = `
+    <div class="pack-bar">
+      <div class="pack-bar-info">
+        <div class="pack-bar-title-row">
+          <span class="badge badge-main">動作庫方案</span>
+          <span class="pack-bar-name">${escapeHtml(activeLibPack?.name || '動作庫')}</span>
+        </div>
+        <div class="pack-bar-meta tabular">${state.exercises.length} 個動作 · 共 ${state.libraryPacks.length} 套方案</div>
+      </div>
+      <button class="btn btn-sm btn-secondary" id="btnManageLibPacks">切換 / 管理</button>
+    </div>
+
     <div class="filter-pills">
       <button class="filter-pill ${ui.libFilter === 'all' ? 'active' : ''}" data-lf="all">全部</button>
       <button class="filter-pill ${ui.libFilter === 'main' ? 'active' : ''}" data-lf="main">主項</button>
@@ -2406,6 +3091,10 @@ function renderLibraryView() {
 
     <div id="libListWrap">${cardsHtml}</div>
   `;
+
+  document.getElementById('btnManageLibPacks').addEventListener('click', () => {
+    openLibraryPacksSheet();
+  });
 
   mainView.querySelectorAll('[data-lf]').forEach((p) => {
     p.addEventListener('click', () => {
@@ -3042,19 +3731,21 @@ function renderPayModule() {
     </div>
 
     <div class="section-header"><span class="section-title">歷史紀錄</span></div>
-    ${sortedEntries
-      .map((p) => {
-        const { total } = getPayEntrySum(p);
-        const parts = [
-          p.breakfast ? `早$${p.breakfast}` : '',
-          p.lunch ? `午$${p.lunch}` : '',
-          p.dinner ? `晚$${p.dinner}` : '',
-          ...(p.items || []).map(
-            (it) => `${it.type}$${it.amount}${it.note ? `(${it.note})` : ''}`
-          ),
-        ].filter(Boolean);
+    ${
+      sortedEntries.length > 0
+        ? sortedEntries
+            .map((p) => {
+              const { total } = getPayEntrySum(p);
+              const parts = [
+                p.breakfast ? `早$${p.breakfast}` : '',
+                p.lunch ? `午$${p.lunch}` : '',
+                p.dinner ? `晚$${p.dinner}` : '',
+                ...(p.items || []).map(
+                  (it) => `${it.type}$${it.amount}${it.note ? `(${it.note})` : ''}`
+                ),
+              ].filter(Boolean);
 
-        return `
+              return `
         <div class="card card-compact" data-pay-card="${p.id}" style="cursor:pointer;${draft.editingId === p.id ? 'border-color:var(--accent);' : ''}">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong class="tabular">${p.date}</strong>
@@ -3069,8 +3760,10 @@ function renderPayModule() {
           </div>
         </div>
       `;
-      })
-      .join('')}
+            })
+            .join('')
+        : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">尚無記帳紀錄</div>`
+    }
   `;
 
   bindPayEvents();
@@ -3436,12 +4129,19 @@ function renderDrawer() {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        if (!parsed.exercises || !parsed.templates) throw new Error('格式不符');
-        state = {
-          ...state,
-          ...parsed,
-          settings: { ...clone(INITIAL_SETTINGS), ...(parsed.settings || {}) },
-        };
+        const hasV4 = parsed.exercises && parsed.templates;
+        const hasV5 = Array.isArray(parsed.libraryPacks) && Array.isArray(parsed.planPacks);
+        if (!hasV4 && !hasV5) throw new Error('格式不符');
+        state = normalizeState(parsed);
+        ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
+        ui.expandedLibIds.clear();
+        if (!state.activeDraft) {
+          state.activeDraft = createDraftForDay(
+            state.templates[0]?.id || 'Day 1',
+            todayISO(),
+            state.settings.currentWeek
+          );
+        }
         saveState();
         closeDrawer();
         renderAll();
@@ -3454,10 +4154,17 @@ function renderDrawer() {
   });
 
   document.getElementById('drResetAll').addEventListener('click', () => {
-    openConfirmSheet('重置資料', '確定重置回初始預設資料？', '確定重置', () => {
+    openConfirmSheet('重置資料', '確定重置回初始預設設定並清空紀錄？', '確定重置', () => {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
       state = loadState();
-      state.activeDraft = createDraftForDay('PUSH A', todayISO(), state.settings.currentWeek);
+      ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
+      ui.expandedLibIds.clear();
+      state.activeDraft = createDraftForDay(
+        state.templates[0]?.id || 'Day 1',
+        todayISO(),
+        state.settings.currentWeek
+      );
       ui.payDraft = createEmptyPayDraft(todayISO());
       saveState();
       closeDrawer();

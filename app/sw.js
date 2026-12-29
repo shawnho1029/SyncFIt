@@ -1,4 +1,4 @@
-const CACHE_NAME = 'syncfit-pwa-v9';
+const CACHE_NAME = 'syncfit-pwa-v10';
 const ASSETS = [
   './',
   './index.html',

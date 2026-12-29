@@ -395,8 +395,21 @@ function applyLiftRule(builtList, liftConfig, phase, stageRule, dayId, exercises
 
 export function buildWorkoutFromTemplate(template, exercisesById, rules, cycleSelection) {
   let built = [];
-  for (const item of template.items) {
-    const lib = exercisesById[item.exerciseId];
+  for (const item of template?.items || []) {
+    const lib =
+      exercisesById[item.exerciseId] ||
+      (item.name
+        ? {
+            id: item.exerciseId,
+            name: item.name,
+            category: item.category || 'aux',
+            isBodyweight: !!item.isBodyweight,
+            workingWeight: Number(item.workingWeight) || 0,
+            defaultSets: Number(item.sets) || 3,
+            defaultReps: Number(item.reps) || 8,
+            defaultRestSec: Number(item.restSec) || 120,
+          }
+        : null);
     if (!lib) continue;
     built.push(
       makeSessionExercise(

@@ -1,14 +1,56 @@
 /**
- * Seed Data — Decoupled Templates (No rule bindings), Clean Library, Real DEC FIT & DEC PAY logs
+ * Seed Data — Standalone Clean App Defaults
+ * - Keeps the user's Push/Pull split and 23-exercise library as the built-in default packs
+ * - Ships with NO historical FIT/PAY logs (clean slate)
+ * - Exports legacy v4 seed IDs so upgrading users have sample logs cleanly stripped
  */
 
-export const STORAGE_KEY = 'fitapp_state_v4';
+export const STORAGE_KEY = 'fitapp_state_v5';
+export const LEGACY_STORAGE_KEY = 'fitapp_state_v4';
+
+export const LEGACY_SEED_SESSION_IDS = new Set([
+  'log_2026_11_30',
+  'log_2026_12_01',
+  'log_2026_12_03',
+  'log_2026_12_07',
+  'log_2026_12_08',
+  'log_2026_12_10',
+  'log_2026_12_11',
+  'log_2026_12_14',
+  'log_2026_12_15',
+  'log_2026_12_17',
+  'log_2026_12_18',
+  'log_2026_12_21',
+  'log_2026_12_22',
+  'log_2026_12_24_push',
+  'log_2026_12_28',
+]);
+
+export const LEGACY_SEED_PAY_IDS = new Set([
+  'pay_2026_12_20',
+  'pay_2026_12_19',
+  'pay_2026_12_18',
+  'pay_2026_12_16',
+  'pay_2026_12_12',
+  'pay_2026_12_08',
+]);
 
 export const CATEGORY_META = {
   main: { id: 'main', label: '主項', short: '主', color: '#738BFF', bg: 'rgba(115, 139, 255, 0.16)' },
   variant: { id: 'variant', label: '變式', short: '變', color: '#38BDF8', bg: 'rgba(56, 189, 248, 0.16)' },
   aux: { id: 'aux', label: '輔項', short: '輔', color: '#34D399', bg: 'rgba(52, 211, 153, 0.16)' },
 };
+
+export const DAY_COLOR_PALETTE = [
+  '#738BFF',
+  '#34D399',
+  '#A78BFA',
+  '#38BDF8',
+  '#FBBF24',
+  '#F87171',
+  '#FB923C',
+  '#2DD4BF',
+];
 
 export const DAY_COLORS = {
   'PUSH A': '#738BFF',
@@ -48,7 +90,7 @@ export const INITIAL_EXERCISES = [
   { id: 'ex_flex_curl', name: '肩屈彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, workingWeight: 10.0, defaultRestSec: 90, isBodyweight: false },
 ];
 
-// Pure default menus (completely decoupled from dynamic rules; matches DEC FIT when no cycle is selected)
+// Default training menu (decoupled from dynamic rules & exercise library packs)
 export const INITIAL_TEMPLATES = [
   {
     id: 'PUSH A',
@@ -104,6 +146,24 @@ export const INITIAL_TEMPLATES = [
   },
 ];
 
+export const INITIAL_LIBRARY_PACKS = [
+  {
+    id: 'lib_default',
+    name: '推拉二分（預設）',
+    isDefault: true,
+    exercises: INITIAL_EXERCISES,
+  },
+];
+
+export const INITIAL_PLAN_PACKS = [
+  {
+    id: 'plan_default',
+    name: '推拉二分（預設）',
+    isDefault: true,
+    templates: INITIAL_TEMPLATES,
+  },
+];
+
 export const INITIAL_TIMER_PRESETS = [
   { id: 'tp_1', label: '單手輔項', seconds: 60 },
   { id: 'tp_2', label: '啞鈴 / 飛鳥', seconds: 90 },
@@ -112,279 +172,13 @@ export const INITIAL_TIMER_PRESETS = [
   { id: 'tp_5', label: '主項 / 變式', seconds: 180 },
 ];
 
-function mkSets(pairs) {
-  return pairs.map(([w, r]) => ({ weight: w, reps: r, done: true }));
-}
-
-export const INITIAL_SESSIONS = [
-  {
-    id: 'log_2026_11_30',
-    date: '2026-11-30',
-    week: 6,
-    dayType: 'PUSH A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's1', exerciseId: 'ex_bench', name: '臥推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5]]) },
-      { id: 's2', exerciseId: 'ex_squat', name: '深蹲', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[45, 6], [45, 6], [45, 6], [45, 6], [45, 6], [45, 6]]) },
-      { id: 's3', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[20, 5], [20, 5], [20, 5], [20, 5]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_01',
-    date: '2026-12-01',
-    week: 6,
-    dayType: 'PULL A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's4', exerciseId: 'ex_pullup_pro', name: '正握引體', category: 'main', isBodyweight: true, restSec: 180, sets: mkSets([[0, 5], [0, 5], [0, 5], [0, 5], [0, 5]]) },
-      { id: 's5', exerciseId: 'ex_row_pro', name: '正握划船', category: 'variant', isBodyweight: false, restSec: 150, sets: mkSets([[50, 8], [50, 8], [50, 8], [50, 8], [50, 8]]) },
-      { id: 's6', exerciseId: 'ex_rdl', name: 'RDL', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[60, 8], [60, 8], [60, 8]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_03',
-    date: '2026-12-03',
-    week: 6,
-    dayType: 'PUSH B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's7', exerciseId: 'ex_cgbp', name: '窄推', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[40, 5], [40, 5], [40, 5], [40, 5], [40, 5]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_07',
-    date: '2026-12-07',
-    week: 7,
-    dayType: 'PUSH A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's8', exerciseId: 'ex_bench', name: '臥推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[45, 3], [45, 3], [42.5, 5], [42.5, 4], [40, 5], [40, 5]]) },
-      { id: 's9', exerciseId: 'ex_squat', name: '深蹲', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[50, 6], [50, 6], [50, 6], [50, 6], [50, 6], [50, 6]]) },
-      { id: 's10', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[20, 5], [20, 6], [20, 6], [20, 6]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_08',
-    date: '2026-12-08',
-    week: 7,
-    dayType: 'PULL A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's11', exerciseId: 'ex_row_sup', name: '反握划船', category: 'main', isBodyweight: false, restSec: 150, sets: mkSets([[57.5, 8], [57.5, 8], [57.5, 8], [57.5, 8], [57.5, 8]]) },
-      { id: 's12', exerciseId: 'ex_pullup_neu', name: '對握引體', category: 'variant', isBodyweight: true, restSec: 180, sets: mkSets([[0, 5], [0, 5], [0, 5], [0, 5], [0, 5]]) },
-      { id: 's13', exerciseId: 'ex_rdl', name: 'RDL', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[62.5, 8], [62.5, 8], [62.5, 8]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_10',
-    date: '2026-12-10',
-    week: 7,
-    dayType: 'PUSH B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's14', exerciseId: 'ex_cgbp', name: '窄推', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5], [42.5, 2], [40, 5]]) },
-      { id: 's15', exerciseId: 'ex_pause_sq', name: '暫停深蹲', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[50, 6], [50, 6], [50, 6], [50, 6], [50, 6], [50, 6]]) },
-      { id: 's16', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[20, 7], [20, 7], [20, 7], [20, 7]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_11',
-    date: '2026-12-11',
-    week: 7,
-    dayType: 'PULL B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's17', exerciseId: 'ex_pullup_pro', name: '正握引體', category: 'main', isBodyweight: true, restSec: 180, sets: mkSets([[0, 5], [0, 6], [0, 6], [0, 6], [0, 5]]) },
-      { id: 's18', exerciseId: 'ex_row_pro', name: '正握划船', category: 'variant', isBodyweight: false, restSec: 150, sets: mkSets([[52.5, 8], [52.5, 8], [50, 8], [50, 8]]) },
-      { id: 's19', exerciseId: 'ex_deadlift', name: '傳統硬拉', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[80, 3], [80, 3], [80, 3]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_14',
-    date: '2026-12-14',
-    week: 8,
-    dayType: 'PUSH A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's20', exerciseId: 'ex_bench', name: '臥推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5]]) },
-      { id: 's21', exerciseId: 'ex_squat', name: '深蹲', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[55, 6], [55, 6], [55, 6], [55, 6], [55, 6]]) },
-      { id: 's22', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[20, 8], [20, 8], [20, 8], [20, 8]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_15',
-    date: '2026-12-15',
-    week: 8,
-    dayType: 'PULL A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's23', exerciseId: 'ex_row_sup', name: '反握划船', category: 'main', isBodyweight: false, restSec: 150, sets: mkSets([[57.5, 8], [57.5, 8], [57.5, 8], [57.5, 8], [57.5, 8]]) },
-      { id: 's24', exerciseId: 'ex_pullup_neu', name: '對握引體', category: 'variant', isBodyweight: true, restSec: 180, sets: mkSets([[0, 6], [0, 6], [0, 6], [0, 6], [0, 7]]) },
-      { id: 's25', exerciseId: 'ex_rdl', name: 'RDL', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[67.5, 8], [67.5, 8], [67.5, 8]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_17',
-    date: '2026-12-17',
-    week: 8,
-    dayType: 'PUSH B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's26', exerciseId: 'ex_cgbp', name: '窄推', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5], [42.5, 5]]) },
-      { id: 's27', exerciseId: 'ex_pause_sq', name: '暫停深蹲', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[55, 6], [55, 6], [55, 6], [55, 6], [55, 6], [55, 6]]) },
-      { id: 's28', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[22.5, 6], [22.5, 6], [22.5, 6], [22.5, 6]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_18',
-    date: '2026-12-18',
-    week: 8,
-    dayType: 'PULL B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's29', exerciseId: 'ex_pullup_pro', name: '正握引體', category: 'main', isBodyweight: true, restSec: 180, sets: mkSets([[0, 7], [0, 7], [0, 7], [0, 7], [0, 6]]) },
-      { id: 's30', exerciseId: 'ex_row_pro', name: '正握划船', category: 'variant', isBodyweight: false, restSec: 150, sets: mkSets([[52.5, 8], [52.5, 8], [52.5, 8], [52.5, 8], [52.5, 8]]) },
-      { id: 's31', exerciseId: 'ex_deadlift', name: '傳統硬拉', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[75, 5], [75, 5], [75, 5]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_21',
-    date: '2026-12-21',
-    week: 9,
-    dayType: 'PUSH A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's32', exerciseId: 'ex_bench', name: '臥推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[45, 5], [45, 5], [45, 5], [45, 5], [45, 4], [40, 7]]) },
-      { id: 's33', exerciseId: 'ex_squat', name: '深蹲', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6]]) },
-      { id: 's34', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[22.5, 6], [22.5, 6], [22.5, 6], [22.5, 6]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_22',
-    date: '2026-12-22',
-    week: 9,
-    dayType: 'PULL A',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's35', exerciseId: 'ex_row_sup', name: '反握划船', category: 'main', isBodyweight: false, restSec: 150, sets: mkSets([[60, 8], [60, 8], [60, 8], [60, 8], [60, 8]]) },
-      { id: 's36', exerciseId: 'ex_pullup_neu', name: '對握引體', category: 'variant', isBodyweight: true, restSec: 180, sets: mkSets([[0, 5], [0, 5], [0, 5], [0, 5], [0, 5]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_24_push',
-    date: '2026-12-24',
-    week: 9,
-    dayType: 'PUSH B',
-    cycleTags: [],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's37', exerciseId: 'ex_cgbp', name: '窄推', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[45, 5], [45, 5], [45, 5], [45, 5], [45, 5], [40, 8]]) },
-      { id: 's38', exerciseId: 'ex_pause_sq', name: '暫停深蹲', category: 'variant', isBodyweight: false, restSec: 180, sets: mkSets([[57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6], [57.5, 6]]) },
-      { id: 's39', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[22.5, 6], [22.5, 6], [22.5, 6]]) },
-      { id: 's40', exerciseId: 'ex_row_pro', name: '正握划船', category: 'variant', isBodyweight: false, restSec: 150, sets: mkSets([[52.5, 8], [50, 8], [50, 8]]) },
-    ],
-  },
-  {
-    id: 'log_2026_12_28',
-    date: '2026-12-28',
-    week: 10,
-    dayType: 'PUSH A',
-    cycleTags: [{ lift: 'SQ', phase: 'volume', code: 'SQ4' }],
-    synced: true,
-    note: '',
-    exercises: [
-      { id: 's41', exerciseId: 'ex_bench', name: '臥推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[47.5, 5], [47.5, 5], [47.5, 4], [45, 5], [45, 5]]) },
-      { id: 's42', exerciseId: 'ex_squat', name: '深蹲', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[60, 6], [60, 6], [60, 6], [60, 6], [60, 6], [60, 6]]) },
-      { id: 's43', exerciseId: 'ex_ohp', name: '實力推', category: 'main', isBodyweight: false, restSec: 180, sets: mkSets([[22.5, 7], [22.5, 7], [22.5, 7], [22.5, 7]]) },
-    ],
-  },
-];
-
-export const INITIAL_PAY_ENTRIES = [
-  {
-    id: 'pay_2026_12_20',
-    date: '2026-12-20',
-    breakfast: 0,
-    lunch: 99,
-    dinner: 99,
-    items: [{ type: '購物', amount: 384, note: '全聯' }],
-  },
-  {
-    id: 'pay_2026_12_19',
-    date: '2026-12-19',
-    breakfast: 0,
-    lunch: 250,
-    dinner: 0,
-    items: [],
-  },
-  {
-    id: 'pay_2026_12_18',
-    date: '2026-12-18',
-    breakfast: 0,
-    lunch: 105,
-    dinner: 70,
-    items: [],
-  },
-  {
-    id: 'pay_2026_12_16',
-    date: '2026-12-16',
-    breakfast: 0,
-    lunch: 105,
-    dinner: 99,
-    items: [{ type: '購物', amount: 387, note: '全聯' }],
-  },
-  {
-    id: 'pay_2026_12_12',
-    date: '2026-12-12',
-    breakfast: 0,
-    lunch: 250,
-    dinner: 0,
-    items: [
-      { type: '購物', amount: 4346, note: '好市多' },
-      { type: '購物', amount: 80, note: '加油' },
-      { type: '購物', amount: 350, note: '全聯' },
-    ],
-  },
-  {
-    id: 'pay_2026_12_08',
-    date: '2026-12-08',
-    breakfast: 0,
-    lunch: 105,
-    dinner: 85,
-    items: [{ type: '購物', amount: 350, note: '機油、齒輪油' }],
-  },
-];
+// Clean standalone app: start with empty logs
+export const INITIAL_SESSIONS = [];
+export const INITIAL_PAY_ENTRIES = [];
 
 export const INITIAL_SETTINGS = {
   plateStep: 2.5,
-  currentWeek: 10,
+  currentWeek: 1,
   bodyWeight: 57.5,
   waistCm: 72.0,
   wristCm: 14.7,
