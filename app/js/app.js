@@ -59,6 +59,28 @@ function escapeHtml(str) {
 }
 
 // ==================== STATE & DECOUPLED PACKS ====================
+const TIMER_PRESETS_BACKUP_KEY = 'syncfit_timer_presets_v1';
+
+function loadBackedUpTimerPresets() {
+  try {
+    const raw = localStorage.getItem(TIMER_PRESETS_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function backupTimerPresets(presets) {
+  if (!Array.isArray(presets)) return;
+  try {
+    localStorage.setItem(TIMER_PRESETS_BACKUP_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 function backfillTemplateSnapshots(planPacks, libraryPacks) {
   const lookup = {};
   for (const pack of libraryPacks || []) {
@@ -170,7 +192,7 @@ function normalizeState(parsed = {}) {
     penggeRules: parsed.penggeRules ? clone(parsed.penggeRules) : clone(DEFAULT_PENGGE_RULES),
     timerPresets: Array.isArray(parsed.timerPresets)
       ? clone(parsed.timerPresets)
-      : clone(INITIAL_TIMER_PRESETS),
+      : clone(loadBackedUpTimerPresets() || INITIAL_TIMER_PRESETS),
     sessions: Array.isArray(parsed.sessions) ? clone(parsed.sessions) : clone(INITIAL_SESSIONS),
     payEntries: Array.isArray(parsed.payEntries)
       ? clone(parsed.payEntries)
@@ -342,6 +364,7 @@ function saveState() {
   if (planPack) planPack.templates = state.templates;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    backupTimerPresets(state.timerPresets);
   } catch (e) {
     console.warn('Storage save error:', e);
   }
@@ -428,12 +451,32 @@ function createDraftForDay(dayType, date = todayISO(), week = state.settings.cur
   };
 }
 
-if (!state.activeDraft) {
-  state.activeDraft = createDraftForDay(
-    state.templates[0]?.id || 'Day 1',
-    todayISO(),
-    state.settings.currentWeek
-  );
+const launchToday = todayISO();
+if (!state.activeDraft || state.activeDraft.date !== launchToday) {
+  const todaySessions = (state.sessions || []).filter((s) => s && s.date === launchToday);
+  const todaySession =
+    todaySessions.find((s) => s.dayType === state.activeDraft?.dayType) ||
+    todaySessions[todaySessions.length - 1] ||
+    null;
+  if (todaySession) {
+    state.activeDraft = {
+      editingSessionId: todaySession.id,
+      date: todaySession.date,
+      week: todaySession.week,
+      dayType: todaySession.dayType,
+      cycleSelection: todaySession.cycleSelection
+        ? clone(todaySession.cycleSelection)
+        : { bpPhase: 'none', bpStageId: 'BP1', sqPhase: 'none', sqStageId: 'SQ1' },
+      note: todaySession.note || '',
+      exercises: clone(todaySession.exercises),
+    };
+  } else {
+    state.activeDraft = createDraftForDay(
+      state.activeDraft?.dayType || state.templates[0]?.id || 'Day 1',
+      launchToday,
+      state.settings.currentWeek
+    );
+  }
   saveState();
 }
 
@@ -474,6 +517,21 @@ try {
 const initToday = todayISO();
 const [initYear, initMonth] = initToday.split('-').map(Number);
 
+const initTimerPreset =
+  (state.settings.lastTimerPresetId &&
+    state.timerPresets.find((p) => p.id === state.settings.lastTimerPresetId)) ||
+  (state.settings.lastTimerSec == null
+    ? state.timerPresets.find((p) => p.id === 'tp_5') ||
+      state.timerPresets[state.timerPresets.length - 1] ||
+      null
+    : null);
+const initPickerSec =
+  Number(state.settings.lastTimerSec) > 0
+    ? Number(state.settings.lastTimerSec)
+    : initTimerPreset
+      ? initTimerPreset.seconds
+      : 180;
+
 // UI transient state
 const ui = {
   activeModule: state.settings.lastActiveModule === 'pay' ? 'pay' : 'fit',
@@ -500,8 +558,8 @@ const ui = {
   libFilter: 'all',
   // Timer UI state
   timerSubTab: 'picker',
-  pickerSec: 180,
-  selectedPresetId: 'tp_5',
+  pickerSec: initPickerSec,
+  selectedPresetId: initTimerPreset ? initTimerPreset.id : null,
   // PAY Calendar state
   payMode: 'month',
   payYear: initYear,
@@ -1201,7 +1259,7 @@ function bindTrainEvents() {
       st.done = !st.done;
       if (st.done) {
         ui.lastCheckedExId = ex.id;
-        if (state.settings.autoStartRestOnCheck) {
+        if (state.settings.autoStartRestOnCheck && timer.status === 'idle') {
           startRestTimer(ex.restSec, ex.name, `${ex.name} 第${setIdx + 1}組`);
         }
       }
@@ -3605,7 +3663,8 @@ function renderTimerView() {
         else if (snap.status === 'paused') timer.resume();
         else {
           timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
-          timer.start(ui.pickerSec, '計時', '');
+          const p = state.timerPresets.find((x) => x.id === ui.selectedPresetId);
+          timer.start(ui.pickerSec, p ? p.label : '計時', p ? p.label : '');
         }
         renderMain();
       });
@@ -3741,6 +3800,7 @@ function renderTimerView() {
   }
 
   // Synchronously position initial scroll offsets in middle cycle (no flicker)
+  programmaticScrollUntil = Date.now() + 300;
   silentSetScrollTop(colMap.h, (100 + hh) * ITEM_H);
   silentSetScrollTop(colMap.m, (60 + mm) * ITEM_H);
   silentSetScrollTop(colMap.s, (60 + ss) * ITEM_H);
@@ -3812,6 +3872,15 @@ function renderTimerView() {
               const curRaw = Math.max(0, Math.min(totalItems - 1, Math.round(col.scrollTop / ITEM_H)));
               const curVal = ((curRaw % count) + count) % count;
               recenterToMiddle(curVal);
+              if (
+                Date.now() > programmaticScrollUntil &&
+                (state.settings.lastTimerSec !== ui.pickerSec ||
+                  state.settings.lastTimerPresetId !== ui.selectedPresetId)
+              ) {
+                state.settings.lastTimerSec = ui.pickerSec;
+                state.settings.lastTimerPresetId = ui.selectedPresetId;
+                saveState();
+              }
             }, 160);
           }
         });
@@ -3865,6 +3934,15 @@ function renderTimerView() {
           const curRaw = Math.max(0, Math.min(totalItems - 1, Math.round(col.scrollTop / ITEM_H)));
           const curVal = ((curRaw % count) + count) % count;
           recenterToMiddle(curVal);
+          if (
+            Date.now() > programmaticScrollUntil &&
+            (state.settings.lastTimerSec !== ui.pickerSec ||
+              state.settings.lastTimerPresetId !== ui.selectedPresetId)
+          ) {
+            state.settings.lastTimerSec = ui.pickerSec;
+            state.settings.lastTimerPresetId = ui.selectedPresetId;
+            saveState();
+          }
         }, 200);
       }
     }
@@ -3898,6 +3976,9 @@ function renderTimerView() {
     if (!preset) return;
     ui.selectedPresetId = preset.id;
     ui.pickerSec = preset.seconds;
+    state.settings.lastTimerPresetId = preset.id;
+    state.settings.lastTimerSec = preset.seconds;
+    saveState();
     presetListWrap.querySelectorAll('.preset-card').forEach((el) => {
       el.classList.toggle('selected', el.dataset.presetId === preset.id);
     });
@@ -3968,22 +4049,32 @@ function openTimerPresetSheet(preset) {
           ui.selectedPresetId = item.id;
           ui.pickerSec = sec;
         } else {
-          preset.label = label;
-          preset.seconds = sec;
+          const target = state.timerPresets.find((x) => x.id === preset.id) || preset;
+          target.label = label;
+          target.seconds = sec;
+          ui.selectedPresetId = target.id;
           ui.pickerSec = sec;
         }
+        state.settings.lastTimerPresetId = ui.selectedPresetId;
+        state.settings.lastTimerSec = sec;
         saveState();
         closeSheet();
         renderMain();
+        showToast('已儲存捷徑');
       });
 
       const delBtn = body.querySelector('#btnDelTp');
       if (delBtn) {
         delBtn.addEventListener('click', () => {
           state.timerPresets = state.timerPresets.filter((x) => x.id !== preset.id);
+          if (ui.selectedPresetId === preset.id) {
+            ui.selectedPresetId = null;
+            state.settings.lastTimerPresetId = null;
+          }
           saveState();
           closeSheet();
           renderMain();
+          showToast('已刪除捷徑');
         });
       }
     }
@@ -4918,6 +5009,7 @@ function renderDrawer() {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem(LEGACY_V5_STORAGE_KEY);
       localStorage.removeItem(LEGACY_STORAGE_KEY);
+      localStorage.removeItem(TIMER_PRESETS_BACKUP_KEY);
       state = loadState();
       ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
       ui.expandedLibIds.clear();
