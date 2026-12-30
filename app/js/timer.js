@@ -33,11 +33,20 @@ export class TimerEngine {
     this._audioCtx = null;
     this._soundEnabled = true;
     this._vibrateEnabled = true;
+    this._webTone = 'classic';
   }
 
   setAlarmOptions(enableSound, enableVibrate) {
     this._soundEnabled = enableSound;
     this._vibrateEnabled = enableVibrate;
+  }
+
+  setWebTone(tone) {
+    this._webTone = ['classic', 'bell', 'pulse', 'soft'].includes(tone) ? tone : 'classic';
+  }
+
+  previewWebTone(tone) {
+    this._playSingleAlarmBurst(tone || this._webTone, true);
   }
 
   requestNativePermission() {
@@ -141,29 +150,38 @@ export class TimerEngine {
     }
   }
 
-  _playSingleAlarmBurst() {
-    if (this._vibrateEnabled && navigator.vibrate) {
+  _playSingleAlarmBurst(overrideTone = null, forceSound = false) {
+    if (!forceSound && this._vibrateEnabled && navigator.vibrate) {
       navigator.vibrate([300, 120, 300]);
     }
-    if (!this._soundEnabled) return;
+    if (!forceSound && !this._soundEnabled) return;
     try {
       this._ensureAudio();
       if (!this._audioCtx) return;
       const now = this._audioCtx.currentTime;
-      const notes = [880, 1046.5, 880, 1046.5];
-      notes.forEach((freq, idx) => {
-        const start = now + idx * 0.16;
+      const tone = overrideTone || this._webTone || 'classic';
+
+      const patterns = {
+        classic: { type: 'triangle', notes: [880, 1046.5, 880, 1046.5], step: 0.16, dur: 0.14, gain: 0.32 },
+        bell: { type: 'sine', notes: [659.25, 987.77, 1318.5], step: 0.22, dur: 0.42, gain: 0.28 },
+        pulse: { type: 'square', notes: [1174.66, 1174.66, 1567.98], step: 0.15, dur: 0.11, gain: 0.16 },
+        soft: { type: 'sine', notes: [523.25, 659.25, 783.99], step: 0.2, dur: 0.28, gain: 0.25 },
+      };
+      const cfg = patterns[tone] || patterns.classic;
+
+      cfg.notes.forEach((freq, idx) => {
+        const start = now + idx * cfg.step;
         const osc = this._audioCtx.createOscillator();
         const gain = this._audioCtx.createGain();
-        osc.type = 'triangle';
+        osc.type = cfg.type;
         osc.frequency.setValueAtTime(freq, start);
         gain.gain.setValueAtTime(0.001, start);
-        gain.gain.exponentialRampToValueAtTime(0.32, start + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.13);
+        gain.gain.exponentialRampToValueAtTime(cfg.gain, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + cfg.dur);
         osc.connect(gain);
         gain.connect(this._audioCtx.destination);
         osc.start(start);
-        osc.stop(start + 0.14);
+        osc.stop(start + cfg.dur + 0.02);
       });
     } catch {
       // Ignore

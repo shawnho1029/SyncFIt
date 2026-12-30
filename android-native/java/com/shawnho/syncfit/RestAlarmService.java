@@ -23,6 +23,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import androidx.core.app.NotificationCompat;
+import java.io.File;
 
 public class RestAlarmService extends Service {
 
@@ -155,30 +156,64 @@ public class RestAlarmService extends Service {
 
     private void startAlarmSound() {
         stopAlarmSound();
-        Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-        if (alarmUri == null) {
-            alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        }
-        if (alarmUri == null) {
-            alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-        }
-        if (alarmUri == null) {
+        SharedPreferences prefs = getSharedPreferences(RestAlarmPlugin.PREFS_NAME, Context.MODE_PRIVATE);
+        String toneType = prefs.getString(RestAlarmPlugin.KEY_TONE_TYPE, "default");
+        String toneUri = prefs.getString(RestAlarmPlugin.KEY_TONE_URI, "");
+
+        AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+
+        if (!"default".equals(toneType) && tryStartMediaPlayer(attrs, toneType, toneUri)) {
             return;
         }
+        tryStartMediaPlayer(attrs, "default", "");
+    }
+
+    private boolean tryStartMediaPlayer(AudioAttributes attrs, String toneType, String toneUri) {
+        MediaPlayer mp = null;
         try {
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-            MediaPlayer mp = new MediaPlayer();
+            mp = new MediaPlayer();
             mp.setAudioAttributes(attrs);
-            mp.setDataSource(this, alarmUri);
+            if ("custom".equals(toneType) && toneUri != null && !toneUri.isEmpty()) {
+                File f = new File(toneUri);
+                if (!f.exists()) {
+                    mp.release();
+                    return false;
+                }
+                mp.setDataSource(toneUri);
+            } else if ("system".equals(toneType) && toneUri != null && !toneUri.isEmpty()) {
+                mp.setDataSource(this, Uri.parse(toneUri));
+            } else {
+                Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (alarmUri == null) {
+                    alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                if (alarmUri == null) {
+                    alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                }
+                if (alarmUri == null) {
+                    mp.release();
+                    return false;
+                }
+                mp.setDataSource(this, alarmUri);
+            }
             mp.setLooping(true);
             mp.prepare();
             mp.start();
             mediaPlayer = mp;
+            return true;
         } catch (Exception ignored) {
+            if (mp != null) {
+                try {
+                    mp.release();
+                } catch (Exception releaseIgnored) {
+                    // Ignore
+                }
+            }
             stopAlarmSound();
+            return false;
         }
     }
 

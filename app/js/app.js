@@ -6,6 +6,8 @@ import {
   LEGACY_SEED_PAY_IDS,
   EXERCISE_NAME_ALIASES,
   CATEGORY_META,
+  MUSCLE_META,
+  MUSCLE_ORDER,
   DAY_COLORS,
   DAY_COLOR_PALETTE,
   INITIAL_EXERCISES,
@@ -81,6 +83,20 @@ function backupTimerPresets(presets) {
   }
 }
 
+function inferExerciseMuscle(ex) {
+  if (ex?.muscle && MUSCLE_META[ex.muscle]) return ex.muscle;
+  const seed = INITIAL_EXERCISES.find((x) => x.id === ex?.id);
+  if (seed?.muscle) return seed.muscle;
+  const name = String(ex?.name || '').toLowerCase();
+  if (/後束|側平舉|推舉|實力推|聳肩|前平舉|肩(?!伸|屈)/.test(name)) return 'shoulders';
+  if (/臥推|夾胸|飛鳥|胸|雙槓|俯臥撐/.test(name)) return 'chest';
+  if (/划船|引體|下拉|背|面拉|直臂/.test(name)) return 'back';
+  if (/蹲|硬拉|rdl|腿|臀|提踵|弓步|箭步/.test(name)) return 'legs';
+  if (/臂|彎舉|三頭|二頭|屈伸|錘式|法式|腕/.test(name)) return 'arms';
+  if (/腹|捲腹|棒式|平板|核心|舉腿|輪|懸垂/.test(name)) return 'core';
+  return '';
+}
+
 function backfillTemplateSnapshots(planPacks, libraryPacks) {
   const lookup = {};
   for (const pack of libraryPacks || []) {
@@ -93,6 +109,24 @@ function backfillTemplateSnapshots(planPacks, libraryPacks) {
   for (const ex of INITIAL_EXERCISES) {
     if (!lookup[ex.id]) lookup[ex.id] = ex;
   }
+  // Strictly non-destructive: only fill missing muscle tags on existing library items
+  for (const pack of libraryPacks || []) {
+    pack.exercises = (pack.exercises || []).map((ex) => {
+      if (!ex) return ex;
+      let next = ex;
+      if ('workingWeight' in next) {
+        next = { ...next };
+        delete next.workingWeight;
+      }
+      if (!next.muscle) {
+        const inferred = inferExerciseMuscle(next);
+        if (inferred) {
+          next = { ...next, muscle: inferred };
+        }
+      }
+      return next;
+    });
+  }
   for (const p of planPacks || []) {
     for (const tpl of p.templates || []) {
       tpl.items = (tpl.items || []).map((item) => {
@@ -101,26 +135,26 @@ function backfillTemplateSnapshots(planPacks, libraryPacks) {
         if (ref) {
           next.name = item.name || ref.name;
           next.category = item.category || ref.category;
+          if (!next.muscle) {
+            next.muscle = ref.muscle || inferExerciseMuscle(next) || '';
+          }
           next.isBodyweight =
             typeof item.isBodyweight === 'boolean' ? item.isBodyweight : Boolean(ref.isBodyweight);
           if (typeof next.workingWeight !== 'number') {
             next.workingWeight = Number(ref.workingWeight) || 0;
           }
-        } else if (typeof next.workingWeight !== 'number') {
-          next.workingWeight = Number(item.workingWeight) || 0;
+        } else {
+          if (!next.muscle) {
+            const inferred = inferExerciseMuscle(next);
+            if (inferred) next.muscle = inferred;
+          }
+          if (typeof next.workingWeight !== 'number') {
+            next.workingWeight = Number(item.workingWeight) || 0;
+          }
         }
         return next;
       });
     }
-  }
-  // Keep Exercise Library strictly weight-free
-  for (const pack of libraryPacks || []) {
-    pack.exercises = (pack.exercises || []).map((ex) => {
-      if (!ex || !('workingWeight' in ex)) return ex;
-      const copy = { ...ex };
-      delete copy.workingWeight;
-      return copy;
-    });
   }
 }
 
@@ -556,6 +590,7 @@ const ui = {
   rulePhase: 'volume',
   // Library state
   libFilter: 'all',
+  libMuscleFilter: 'all',
   // Timer UI state
   timerSubTab: 'picker',
   pickerSec: initPickerSec,
@@ -608,9 +643,11 @@ const timer = new TimerEngine(
   }
 );
 timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+timer.setWebTone(state.settings.webAlarmTone || 'classic');
 
 function startRestTimer(seconds, label, contextText = '') {
   timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+  timer.setWebTone(state.settings.webAlarmTone || 'classic');
   timer.start(seconds, label, contextText);
   ui.timerSubTab = 'running';
   updateTimerDisplays(timer.getSnapshot());
@@ -691,11 +728,19 @@ document.getElementById('miniTimerClickOpen').addEventListener('click', () => {
 // ==================== DRAWER & BOTTOM SHEET ====================
 function openDrawer() {
   renderDrawer();
+  sideDrawer.classList.remove('dragging');
+  sideDrawer.style.transform = '';
+  drawerBackdrop.style.opacity = '';
+  drawerBackdrop.style.transition = '';
   drawerBackdrop.classList.remove('hidden');
   sideDrawer.classList.add('open');
   sideDrawer.setAttribute('aria-hidden', 'false');
 }
 function closeDrawer() {
+  sideDrawer.classList.remove('dragging');
+  sideDrawer.style.transform = '';
+  drawerBackdrop.style.opacity = '';
+  drawerBackdrop.style.transition = '';
   drawerBackdrop.classList.add('hidden');
   sideDrawer.classList.remove('open');
   sideDrawer.setAttribute('aria-hidden', 'true');
@@ -712,6 +757,7 @@ function openSheet(title, htmlContent, onBind) {
   if (onBind) onBind(sheetBody);
 }
 function closeSheet() {
+  window.Capacitor?.Plugins?.RestAlarm?.stopPreviewTone?.().catch(() => {});
   modalBackdrop.classList.add('hidden');
   bottomSheet.classList.add('hidden');
 }
@@ -1684,13 +1730,18 @@ function handlePullAllFromSheetFlow() {
   );
 }
 
-function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {}) {
-  let activeCat = initialCat;
+function openCategoryExercisePicker(onSelect, initialCat = 'all', options = {}) {
+  let activeCat = initialCat || 'all';
+  let activeMuscle = options.initialMuscle || 'all';
   const { allowClear = false, onClear = null, title = '選擇動作' } = options;
 
   function renderPickerBody(body) {
-    const cats = ['main', 'variant', 'aux'];
-    const filtered = state.exercises.filter((e) => e.category === activeCat);
+    const cats = ['all', 'main', 'variant', 'aux'];
+    const filtered = state.exercises.filter((e) => {
+      const catOk = activeCat === 'all' || e.category === activeCat;
+      const muscleOk = activeMuscle === 'all' || e.muscle === activeMuscle;
+      return catOk && muscleOk;
+    });
     const activeLibPack = getActiveLibraryPack();
     body.innerHTML = `
       <div style="font-size:12px;color:var(--text-dim);margin-bottom:8px;">
@@ -1700,26 +1751,42 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {})
         ${cats
           .map(
             (c) =>
-              `<button class="filter-pill ${activeCat === c ? 'active' : ''}" data-cat="${c}">${CATEGORY_META[c].label}</button>`
+              `<button class="filter-pill ${activeCat === c ? 'active' : ''}" data-cat="${c}">${c === 'all' ? '全部' : CATEGORY_META[c].label}</button>`
           )
           .join('')}
         ${allowClear ? `<button class="filter-pill" data-clear-pick="1" style="margin-left:auto;color:var(--red);border-color:rgba(248,113,113,0.35);">清除</button>` : ''}
+      </div>
+      <div class="filter-pills muscle-pills">
+        <button class="filter-pill ${activeMuscle === 'all' ? 'active' : ''}" data-muscle="all">全部部位</button>
+        ${MUSCLE_ORDER.map(
+          (m) =>
+            `<button class="filter-pill ${activeMuscle === m ? 'active' : ''}" data-muscle="${m}">${MUSCLE_META[m].label}</button>`
+        ).join('')}
       </div>
       <div>
         ${
           filtered.length > 0
             ? filtered
-                .map(
-                  (ex) => `
+                .map((ex) => {
+                  const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
+                  const mBadge =
+                    ex.muscle && MUSCLE_META[ex.muscle]
+                      ? `<span class="badge badge-muscle-${ex.muscle}">${MUSCLE_META[ex.muscle].label}</span>`
+                      : '';
+                  return `
           <div class="pick-row" data-ex-id="${ex.id}">
-            <strong>${escapeHtml(ex.name)}</strong>
-            <span class="tabular" style="font-size:12.5px;color:var(--text-dim);">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <span class="badge badge-${ex.category}">${cat.short}</span>
+              ${mBadge}
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ex.name)}</strong>
+            </div>
+            <span class="tabular" style="font-size:12.5px;color:var(--text-dim);flex-shrink:0;">
               ${ex.isBodyweight ? '徒手 · ' : ''}${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
             </span>
-          </div>`
-                )
+          </div>`;
+                })
                 .join('')
-            : `<div style="text-align:center;color:var(--text-dim);font-size:13px;padding:18px 8px;">此分類尚無動作，可至「動作庫」新增或切換動作庫方案。</div>`
+            : `<div style="text-align:center;color:var(--text-dim);font-size:13px;padding:18px 8px;">此篩選條件下尚無動作，可切換部位或至「動作庫」新增。</div>`
         }
       </div>
     `;
@@ -1727,6 +1794,12 @@ function openCategoryExercisePicker(onSelect, initialCat = 'main', options = {})
     body.querySelectorAll('.filter-pill[data-cat]').forEach((p) => {
       p.addEventListener('click', () => {
         activeCat = p.dataset.cat;
+        renderPickerBody(body);
+      });
+    });
+    body.querySelectorAll('.filter-pill[data-muscle]').forEach((p) => {
+      p.addEventListener('click', () => {
+        activeMuscle = p.dataset.muscle;
         renderPickerBody(body);
       });
     });
@@ -2581,7 +2654,7 @@ function bindTemplateEditorEvents() {
     });
   });
 
-  function openPlanItemEditorSheet({ title, isBodyweight, initial, confirmLabel = '儲存', onSave }) {
+  function openPlanItemEditorSheet({ title, isBodyweight, initial, confirmLabel = '儲存', showSyncToggle = false, onSave }) {
     const initW = Number(initial.workingWeight) || 0;
     const initSets = Math.max(1, Number(initial.sets) || 3);
     const initReps = Math.max(1, Number(initial.reps) || 8);
@@ -2612,6 +2685,14 @@ function bindTemplateEditorEvents() {
           <label class="field-label">組休（秒）</label>
           <input type="number" id="tplItemRest" min="15" max="600" step="15" value="${initRest}" />
         </div>
+        ${
+          showSyncToggle
+            ? `<label class="switch-row" style="cursor:pointer;border-bottom:none;padding:2px 0 10px;">
+                 <span>同步組次至動作庫與課表內同動作</span>
+                 <input type="checkbox" id="tplItemSyncAll" style="width:18px;height:18px;" />
+               </label>`
+            : ''
+        }
         ${isBodyweight ? '' : `<div id="tplItemWarmupPreview" style="margin-bottom:10px;"></div>`}
         <button class="btn btn-primary btn-block" id="btnSaveTplItem">${escapeHtml(confirmLabel)}</button>
       `,
@@ -2670,6 +2751,7 @@ function bindTemplateEditorEvents() {
             sets: Math.max(1, Number(sInput.value) || 3),
             reps: Math.max(1, Number(rInput.value) || 8),
             restSec: Math.max(15, Number(restInput.value) || 120),
+            syncAll: Boolean(body.querySelector('#tplItemSyncAll')?.checked),
           });
         });
       }
@@ -2680,10 +2762,12 @@ function bindTemplateEditorEvents() {
     b.addEventListener('click', () => {
       const idx = Number(b.dataset.tplEdit);
       const item = tpl.items[idx];
-      const lib = getExercisesById()[item.exerciseId] || item;
+      const libEx = state.exercises.find((x) => x.id === item.exerciseId);
+      const lib = libEx || getExercisesById()[item.exerciseId] || item;
       openPlanItemEditorSheet({
         title: lib?.name || '編輯',
         isBodyweight: Boolean(lib?.isBodyweight),
+        showSyncToggle: Boolean(libEx),
         initial: {
           workingWeight: item.workingWeight || 0,
           sets: item.sets,
@@ -2696,9 +2780,19 @@ function bindTemplateEditorEvents() {
           item.sets = vals.sets;
           item.reps = vals.reps;
           item.restSec = vals.restSec;
-          saveState();
+          let syncMsg = '';
+          if (vals.syncAll && libEx) {
+            libEx.defaultSets = vals.sets;
+            libEx.defaultReps = vals.reps;
+            libEx.defaultRestSec = vals.restSec;
+            const res = syncExerciseDefaultsToCurrentPlan(libEx);
+            syncMsg = `已同步至動作庫與課表 ${res.count} 處`;
+          } else {
+            saveState();
+          }
           closeSheet();
           renderMain();
+          if (syncMsg) showToast(syncMsg);
         },
       });
     });
@@ -2721,6 +2815,7 @@ function bindTemplateEditorEvents() {
             exerciseId: libEx.id,
             name: libEx.name,
             category: libEx.category,
+            muscle: libEx.muscle || '',
             isBodyweight: Boolean(libEx.isBodyweight),
             workingWeight: vals.workingWeight,
             sets: vals.sets,
@@ -3336,23 +3431,70 @@ function openLibraryPacksSheet() {
 }
 
 // ==================== TAB 4: LIBRARY VIEW ====================
+function countPlanOccurrences(exerciseId) {
+  let count = 0;
+  const dayNames = [];
+  for (const tpl of state.templates || []) {
+    let matchedInDay = 0;
+    for (const item of tpl.items || []) {
+      if (item && item.exerciseId === exerciseId) {
+        count++;
+        matchedInDay++;
+      }
+    }
+    if (matchedInDay > 0) dayNames.push(tpl.name || tpl.id);
+  }
+  return { count, dayNames };
+}
+
+function syncExerciseDefaultsToCurrentPlan(ex) {
+  let count = 0;
+  const dayNames = [];
+  for (const tpl of state.templates || []) {
+    let matchedInDay = 0;
+    for (const item of tpl.items || []) {
+      if (item && item.exerciseId === ex.id) {
+        item.sets = ex.defaultSets;
+        item.reps = ex.defaultReps;
+        item.restSec = ex.defaultRestSec;
+        item.name = ex.name;
+        item.category = ex.category;
+        item.muscle = ex.muscle || '';
+        item.isBodyweight = Boolean(ex.isBodyweight);
+        // Never overwrite item.workingWeight
+        count++;
+        matchedInDay++;
+      }
+    }
+    if (matchedInDay > 0) dayNames.push(tpl.name || tpl.id);
+  }
+  saveState();
+  return { count, dayNames };
+}
+
 function renderLibraryView() {
   const activeLibPack = getActiveLibraryPack();
-  const filtered =
-    ui.libFilter === 'all'
-      ? state.exercises
-      : state.exercises.filter((e) => e.category === ui.libFilter);
+  const filtered = state.exercises.filter((e) => {
+    const catOk = ui.libFilter === 'all' || e.category === ui.libFilter;
+    const muscleOk = ui.libMuscleFilter === 'all' || e.muscle === ui.libMuscleFilter;
+    return catOk && muscleOk;
+  });
 
   const cardsHtml =
     filtered.length > 0
       ? filtered
           .map((ex, idx) => {
             const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
+            const muscleBadge =
+              ex.muscle && MUSCLE_META[ex.muscle]
+                ? `<span class="badge badge-muscle-${ex.muscle}">${MUSCLE_META[ex.muscle].label}</span>`
+                : '';
             const expanded = ui.expandedLibIds.has(ex.id);
             const typeLabel = ex.isBodyweight ? '徒手' : '負重';
 
             let detailHtml = '';
             if (expanded) {
+              const occ = countPlanOccurrences(ex.id);
               detailHtml = `
           <div class="lib-detail-pane" data-no-drag>
             <div class="lib-metrics-bar tabular" style="margin-top:0;">
@@ -3370,9 +3512,10 @@ function renderLibraryView() {
               </div>
             </div>
             <div style="font-size:11.5px;color:var(--text-dim);margin-top:8px;">
-              重量於「課表」中設定，不固定綁定在動作庫。
+              重量於「課表」中設定，不固定綁定在動作庫。${occ.count > 0 ? `目前課表出現 ${occ.count} 處（${escapeHtml(occ.dayNames.join('、'))}）。` : ''}
             </div>
-            <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+            <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-secondary" data-lib-sync-plan="${ex.id}">${ICONS.swap(13)} 同步組次到課表${occ.count > 0 ? ` (${occ.count})` : ''}</button>
               <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">${ICONS.edit(13)} 編輯</button>
             </div>
           </div>
@@ -3385,7 +3528,8 @@ function renderLibraryView() {
             <div class="lib-summary-left">
               <span class="drag-handle" title="拖動排序">${ICONS.grip(15)}</span>
               <span class="badge badge-${ex.category}">${cat.short}</span>
-              <strong style="font-size:15.5px;">${escapeHtml(ex.name)}</strong>
+              ${muscleBadge}
+              <strong style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ex.name)}</strong>
             </div>
             <div class="lib-summary-right tabular">
               <span>${ex.isBodyweight ? '徒手 · ' : ''}<strong style="color:var(--text);">${ex.defaultSets}×${ex.defaultReps}</strong></span>
@@ -3397,7 +3541,7 @@ function renderLibraryView() {
       `;
           })
           .join('')
-      : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">此動作庫目前無動作，可點右上角「+ 動作」新增或切換動作庫方案。</div>`;
+      : `<div class="card" style="text-align:center;color:var(--text-dim);font-size:13px;">此篩選條件下目前無動作，可切換部位或點右上角「+ 動作」新增。</div>`;
 
   mainView.innerHTML = `
     <div class="pack-bar">
@@ -3418,6 +3562,14 @@ function renderLibraryView() {
       <button class="filter-pill ${ui.libFilter === 'aux' ? 'active' : ''}" data-lf="aux">輔項</button>
     </div>
 
+    <div class="filter-pills muscle-pills">
+      <button class="filter-pill ${ui.libMuscleFilter === 'all' ? 'active' : ''}" data-lmf="all">全部部位</button>
+      ${MUSCLE_ORDER.map(
+        (m) =>
+          `<button class="filter-pill ${ui.libMuscleFilter === m ? 'active' : ''}" data-lmf="${m}">${MUSCLE_META[m].label}</button>`
+      ).join('')}
+    </div>
+
     <div id="libListWrap">${cardsHtml}</div>
   `;
 
@@ -3432,11 +3584,18 @@ function renderLibraryView() {
     });
   });
 
+  mainView.querySelectorAll('[data-lmf]').forEach((p) => {
+    p.addEventListener('click', () => {
+      ui.libMuscleFilter = p.dataset.lmf;
+      renderMain();
+    });
+  });
+
   const listWrap = document.getElementById('libListWrap');
   attachDragReorder(listWrap, {
     itemSelector: '.lib-card[data-drag-idx]',
     onReorder(fromIdx, toIdx) {
-      if (ui.libFilter === 'all') {
+      if (ui.libFilter === 'all' && ui.libMuscleFilter === 'all') {
         if (reorderArray(state.exercises, fromIdx, toIdx)) {
           saveState();
           renderMain();
@@ -3444,7 +3603,9 @@ function renderLibraryView() {
       } else {
         const indices = [];
         state.exercises.forEach((ex, i) => {
-          if (ex.category === ui.libFilter) indices.push(i);
+          const catOk = ui.libFilter === 'all' || ex.category === ui.libFilter;
+          const muscleOk = ui.libMuscleFilter === 'all' || ex.muscle === ui.libMuscleFilter;
+          if (catOk && muscleOk) indices.push(i);
         });
         const subset = indices.map((i) => state.exercises[i]);
         if (reorderArray(subset, fromIdx, toIdx)) {
@@ -3459,6 +3620,20 @@ function renderLibraryView() {
   });
 
   listWrap.addEventListener('click', (e) => {
+    const syncBtn = e.target.closest('[data-lib-sync-plan]');
+    if (syncBtn) {
+      e.stopPropagation();
+      const ex = state.exercises.find((x) => x.id === syncBtn.dataset.libSyncPlan);
+      if (!ex) return;
+      const res = syncExerciseDefaultsToCurrentPlan(ex);
+      renderMain();
+      if (res.count > 0) {
+        showToast(`已同步「${ex.name}」(${ex.defaultSets}×${ex.defaultReps}) 至課表 ${res.count} 處（${res.dayNames.join('、')}）`);
+      } else {
+        showToast(`目前課表中尚無「${ex.name}」`);
+      }
+      return;
+    }
     const editBtn = e.target.closest('[data-lib-edit]');
     if (editBtn) {
       e.stopPropagation();
@@ -3481,11 +3656,13 @@ function openExerciseFormSheet(ex) {
   const data = ex || {
     name: '',
     category: 'main',
+    muscle: ui.libMuscleFilter !== 'all' ? ui.libMuscleFilter : 'chest',
     defaultSets: 5,
     defaultReps: 5,
     defaultRestSec: 180,
     isBodyweight: false,
   };
+  const planOcc = !isNew ? countPlanOccurrences(ex.id) : { count: 0, dayNames: [] };
 
   openSheet(
     isNew ? '新增動作' : data.name,
@@ -3504,11 +3681,27 @@ function openExerciseFormSheet(ex) {
           </select>
         </div>
         <div>
+          <label class="field-label">部位</label>
+          <select id="exFormMuscle">
+            <option value="" ${!data.muscle ? 'selected' : ''}>未分類</option>
+            ${MUSCLE_ORDER.map(
+              (m) =>
+                `<option value="${m}" ${data.muscle === m ? 'selected' : ''}>${MUSCLE_META[m].label}</option>`
+            ).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
           <label class="field-label">負重</label>
           <select id="exFormBw">
             <option value="0" ${!data.isBodyweight ? 'selected' : ''}>負重</option>
             <option value="1" ${data.isBodyweight ? 'selected' : ''}>徒手</option>
           </select>
+        </div>
+        <div>
+          <label class="field-label">預設組休（秒）</label>
+          <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
         </div>
       </div>
       <div class="field-row">
@@ -3521,37 +3714,50 @@ function openExerciseFormSheet(ex) {
           <input type="number" id="exFormReps" min="1" max="30" value="${data.defaultReps}" />
         </div>
       </div>
-      <div class="field-group">
-        <label class="field-label">預設組休（秒）</label>
-        <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
-      </div>
       <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px;">
         提示：重量會在加入「課表」時填寫，方便隨時依狀態調整。
       </div>
-      <div style="display:flex;gap:8px;margin-top:12px;">
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
         <button class="btn btn-primary" style="flex:1;" id="btnSaveExForm">儲存</button>
+        ${!isNew && planOcc.count > 0 ? `<button class="btn btn-secondary" style="flex:1;" id="btnSaveAndSyncExForm">儲存並同步課表 (${planOcc.count})</button>` : ''}
         ${!isNew ? `<button class="btn btn-danger" id="btnDelExForm">刪除</button>` : ''}
       </div>
     `,
     (body) => {
-      body.querySelector('#btnSaveExForm').addEventListener('click', () => {
+      function persistExercise(syncToPlan) {
         const name = body.querySelector('#exFormName').value.trim();
         if (!name) return;
         const updated = {
           id: isNew ? `ex_${Date.now()}` : ex.id,
           name,
           category: body.querySelector('#exFormCat').value,
+          muscle: body.querySelector('#exFormMuscle').value,
           defaultRestSec: Math.max(15, Number(body.querySelector('#exFormRest').value) || 120),
           defaultSets: Math.max(1, Number(body.querySelector('#exFormSets').value) || 3),
           defaultReps: Math.max(1, Number(body.querySelector('#exFormReps').value) || 8),
           isBodyweight: body.querySelector('#exFormBw').value === '1',
         };
-        if (isNew) state.exercises.push(updated);
-        else Object.assign(ex, updated);
-        saveState();
+        let targetEx = updated;
+        if (isNew) {
+          state.exercises.push(updated);
+        } else {
+          Object.assign(ex, updated);
+          targetEx = ex;
+        }
+        let toastMsg = '';
+        if (syncToPlan) {
+          const res = syncExerciseDefaultsToCurrentPlan(targetEx);
+          toastMsg = res.count > 0 ? `已儲存並同步至課表 ${res.count} 處` : '已儲存（目前課表無此動作）';
+        } else {
+          saveState();
+        }
         closeSheet();
         renderMain();
-      });
+        if (toastMsg) showToast(toastMsg);
+      }
+
+      body.querySelector('#btnSaveExForm').addEventListener('click', () => persistExercise(false));
+      body.querySelector('#btnSaveAndSyncExForm')?.addEventListener('click', () => persistExercise(true));
 
       const delBtn = body.querySelector('#btnDelExForm');
       if (delBtn) {
@@ -3579,6 +3785,7 @@ function renderTimerView() {
       <button class="timer-mode-tab ${ui.timerSubTab === 'running' ? 'active' : ''}" data-tmode="running">
         正在計時 ${isLive ? '<span class="timer-live-badge"></span>' : ''}
       </button>
+      <button class="btn btn-sm btn-secondary" id="btnTimerAlarmTone" style="margin-left:auto;">${ICONS.bell(13)} 鈴聲</button>
     </div>
   `;
 
@@ -3663,6 +3870,7 @@ function renderTimerView() {
         else if (snap.status === 'paused') timer.resume();
         else {
           timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+          timer.setWebTone(state.settings.webAlarmTone || 'classic');
           const p = state.timerPresets.find((x) => x.id === ui.selectedPresetId);
           timer.start(ui.pickerSec, p ? p.label : '計時', p ? p.label : '');
         }
@@ -3998,12 +4206,186 @@ function renderTimerView() {
   });
 }
 
+const WEB_ALARM_TONES = [
+  { id: 'classic', label: '清脆雙音', desc: '明亮三角波雙音提醒（預設）' },
+  { id: 'bell', label: '鐘聲和弦', desc: '清晰柔和的三音和弦鐘聲' },
+  { id: 'pulse', label: '節奏提示', desc: '高穿透力方波節奏提示' },
+  { id: 'soft', label: '柔和漸強', desc: '平緩上升的正弦波提醒' },
+];
+
+function getWebAlarmToneLabel(toneId) {
+  return (WEB_ALARM_TONES.find((t) => t.id === toneId) || WEB_ALARM_TONES[0]).label;
+}
+
+function getNativeAlarmPlugin() {
+  return window.Capacitor?.isNativePlatform?.() ? window.Capacitor?.Plugins?.RestAlarm || null : null;
+}
+
+async function openAlarmToneSheet() {
+  const nativeAlarm = getNativeAlarmPlugin();
+
+  if (nativeAlarm && typeof nativeAlarm.getAlarmTone === 'function') {
+    let info = { toneType: 'default', toneTitle: '系統預設鬧鐘' };
+    try {
+      const res = await nativeAlarm.getAlarmTone();
+      if (res) info = res;
+    } catch {
+      // Use fallback
+    }
+    let previewPlaying = false;
+
+    function renderNativeSheet(body) {
+      const typeLabels = { default: '系統預設', system: '系統鈴聲', custom: '自訂音檔' };
+      const typeBadge = typeLabels[info.toneType] || '系統預設';
+      body.innerHTML = `
+        <div class="tone-current-card">
+          <div class="tone-current-meta">
+            <span class="badge badge-main">${typeBadge}</span>
+            <div class="tone-current-title">${escapeHtml(info.toneTitle || '系統預設鬧鐘')}</div>
+          </div>
+          <button type="button" class="btn btn-sm ${previewPlaying ? 'btn-danger' : 'btn-secondary'}" id="btnTonePreview">
+            ${previewPlaying ? `${ICONS.stop(13)} 停止` : `${ICONS.volume(14)} 試聽`}
+          </button>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" id="btnPickSysTone" style="margin-bottom:8px;">
+          ${ICONS.bell(15)} 選擇手機鈴聲 / 鬧鐘
+        </button>
+        <button type="button" class="btn btn-secondary btn-block" id="btnPickCustomTone" style="margin-bottom:8px;">
+          ${ICONS.upload(15)} 選擇自訂音檔 (MP3 / WAV / M4A)
+        </button>
+        ${
+          info.toneType !== 'default'
+            ? `<button type="button" class="btn btn-secondary btn-block" id="btnResetTone">${ICONS.reset(14)} 恢復系統預設鬧鐘</button>`
+            : ''
+        }
+        <div style="font-size:12px;color:var(--text-dim);margin-top:10px;line-height:1.5;">
+          鬧鐘透過手機鬧鐘通道播放，鎖屏與靜音狀態仍可提醒；自訂音檔上限 20MB，會自動複製到 App 內部空間避免遺失。
+        </div>
+      `;
+
+      body.querySelector('#btnTonePreview').addEventListener('click', async () => {
+        if (previewPlaying) {
+          await nativeAlarm.stopPreviewTone?.().catch(() => {});
+          previewPlaying = false;
+          renderNativeSheet(body);
+          return;
+        }
+        try {
+          await nativeAlarm.previewAlarmTone?.();
+          previewPlaying = true;
+          renderNativeSheet(body);
+          setTimeout(() => {
+            if (previewPlaying) {
+              previewPlaying = false;
+              if (!bottomSheet.classList.contains('hidden')) renderNativeSheet(body);
+            }
+          }, 4600);
+        } catch (err) {
+          showToast(err?.message || '無法試聽');
+        }
+      });
+
+      body.querySelector('#btnPickSysTone').addEventListener('click', async () => {
+        previewPlaying = false;
+        try {
+          const res = await nativeAlarm.pickSystemRingtone?.();
+          if (res && !res.cancelled) {
+            info = { toneType: res.toneType || 'system', toneTitle: res.toneTitle || '系統鈴聲' };
+            renderNativeSheet(body);
+            const lbl = document.getElementById('drAlarmToneLabel');
+            if (lbl) lbl.textContent = info.toneTitle;
+            showToast(`已設定：${info.toneTitle}`);
+          }
+        } catch (err) {
+          showToast(err?.message || '選擇鈴聲失敗');
+        }
+      });
+
+      body.querySelector('#btnPickCustomTone').addEventListener('click', async () => {
+        previewPlaying = false;
+        try {
+          const res = await nativeAlarm.pickCustomAudio?.();
+          if (res && !res.cancelled) {
+            info = { toneType: res.toneType || 'custom', toneTitle: res.toneTitle || '自訂鈴聲' };
+            renderNativeSheet(body);
+            const lbl = document.getElementById('drAlarmToneLabel');
+            if (lbl) lbl.textContent = info.toneTitle;
+            showToast(`已匯入：${info.toneTitle}`);
+          }
+        } catch (err) {
+          showToast(err?.message || '匯入音檔失敗');
+        }
+      });
+
+      body.querySelector('#btnResetTone')?.addEventListener('click', async () => {
+        previewPlaying = false;
+        try {
+          const res = await nativeAlarm.resetAlarmTone?.();
+          info = res || { toneType: 'default', toneTitle: '系統預設鬧鐘' };
+          renderNativeSheet(body);
+          const lbl = document.getElementById('drAlarmToneLabel');
+          if (lbl) lbl.textContent = info.toneTitle;
+          showToast('已恢復系統預設鬧鐘');
+        } catch (err) {
+          showToast(err?.message || '重設失敗');
+        }
+      });
+    }
+
+    openSheet('鬧鐘鈴聲設定', '', renderNativeSheet);
+    return;
+  }
+
+  // Web / PWA chime tone picker
+  let current = state.settings.webAlarmTone || 'classic';
+  function renderWebToneSheet(body) {
+    body.innerHTML = `
+      <div style="font-size:12px;color:var(--text-dim);margin-bottom:10px;">
+        網頁版使用 Web Audio 合成提示音，若需系統鬧鐘鈴聲或自訂音檔請使用 Android App。
+      </div>
+      ${WEB_ALARM_TONES.map(
+        (t) => `
+        <div class="tone-option-row ${current === t.id ? 'active' : ''}" data-tone-id="${t.id}">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:14px;font-weight:700;color:var(--text);">${t.label}</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:2px;">${t.desc}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary" data-tone-preview="${t.id}">${ICONS.volume(13)} 試聽</button>
+        </div>
+      `
+      ).join('')}
+    `;
+    body.querySelectorAll('[data-tone-preview]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        timer.previewWebTone(btn.dataset.tonePreview);
+      });
+    });
+    body.querySelectorAll('.tone-option-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        current = row.dataset.toneId;
+        state.settings.webAlarmTone = current;
+        timer.setWebTone(current);
+        saveState();
+        const lbl = document.getElementById('drAlarmToneLabel');
+        if (lbl) lbl.textContent = getWebAlarmToneLabel(current);
+        renderWebToneSheet(body);
+        showToast(`已切換提示音：${getWebAlarmToneLabel(current)}`);
+      });
+    });
+  }
+  openSheet('網頁版提示音設定', '', renderWebToneSheet);
+}
+
 function bindTimerTopTabs() {
   mainView.querySelectorAll('[data-tmode]').forEach((b) => {
     b.addEventListener('click', () => {
       ui.timerSubTab = b.dataset.tmode;
       renderMain();
     });
+  });
+  document.getElementById('btnTimerAlarmTone')?.addEventListener('click', () => {
+    openAlarmToneSheet();
   });
 }
 
@@ -4800,6 +5182,12 @@ function renderDrawer() {
         <span>持續響鈴與震動</span>
         <input type="checkbox" id="drSound" ${s.enableSound ? 'checked' : ''} style="width:18px;height:18px;" />
       </label>
+      <div class="switch-row">
+        <span>鬧鐘鈴聲</span>
+        <button class="btn btn-sm btn-secondary" id="drAlarmTone" style="max-width:190px;">
+          ${ICONS.bell(13)} <span id="drAlarmToneLabel" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">設定</span>
+        </button>
+      </div>
     </div>
 
     <div style="display:flex;gap:8px;">
@@ -4816,6 +5204,25 @@ function renderDrawer() {
   getInstalledVersion().then((v) => {
     const el = document.getElementById('drAppVersionText');
     if (el) el.textContent = v ? `SyncFit v${v.versionName}` : 'SyncFit Web / PWA';
+  });
+
+  const toneLabelEl = document.getElementById('drAlarmToneLabel');
+  const nativeAlarmDr = getNativeAlarmPlugin();
+  if (toneLabelEl) {
+    if (nativeAlarmDr && typeof nativeAlarmDr.getAlarmTone === 'function') {
+      nativeAlarmDr
+        .getAlarmTone()
+        .then((res) => {
+          const el = document.getElementById('drAlarmToneLabel');
+          if (el && res?.toneTitle) el.textContent = res.toneTitle;
+        })
+        .catch(() => {});
+    } else {
+      toneLabelEl.textContent = getWebAlarmToneLabel(state.settings.webAlarmTone || 'classic');
+    }
+  }
+  document.getElementById('drAlarmTone')?.addEventListener('click', () => {
+    openAlarmToneSheet();
   });
 
   document.getElementById('drCheckUpdate').addEventListener('click', () => {
@@ -4917,6 +5324,7 @@ function renderDrawer() {
     state.settings.enableSound = e.target.checked;
     state.settings.enableVibrate = e.target.checked;
     timer.setAlarmOptions(state.settings.enableSound, state.settings.enableVibrate);
+    timer.setWebTone(state.settings.webAlarmTone || 'classic');
     saveState();
   });
 
@@ -5275,6 +5683,228 @@ if (isNativeApp) {
   window.addEventListener('focus', () => timer.syncFromNative());
 }
 
+// ==================== HORIZONTAL SWIPE NAVIGATION & DRAWER GESTURE ====================
+const FIT_TAB_ORDER = ['train', 'calendar', 'plan', 'library', 'timer'];
+
+function applyMainSlideAnim(direction) {
+  const cls = direction === 'left' ? 'slide-from-right' : 'slide-from-left';
+  mainView.classList.remove('slide-from-right', 'slide-from-left');
+  void mainView.offsetWidth;
+  mainView.classList.add(cls);
+  const clear = () => {
+    mainView.classList.remove('slide-from-right', 'slide-from-left');
+    mainView.removeEventListener('animationend', clear);
+  };
+  mainView.addEventListener('animationend', clear);
+}
+
+function switchFitTab(nextTab, direction = null) {
+  ui.activeTab = nextTab;
+  mainView.scrollTop = 0;
+  renderAll();
+  if (direction === 'left' || direction === 'right') {
+    applyMainSlideAnim(direction);
+  }
+}
+
+function isInsideHorizScroller(target) {
+  let el = target instanceof Element ? target : null;
+  while (el && el !== mainView && el !== document.body) {
+    if (
+      (el.classList.contains('filter-pills') || el.classList.contains('warmup-strip')) &&
+      el.scrollWidth > el.clientWidth + 2
+    ) {
+      return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
+function initSwipeNavigation() {
+  const shell = document.getElementById('appShell');
+  if (!shell) return;
+
+  let gesture = null;
+
+  function resetDragStyles() {
+    mainView.style.transform = '';
+    mainView.style.transition = '';
+    sideDrawer.classList.remove('dragging');
+    sideDrawer.style.transform = '';
+    drawerBackdrop.style.opacity = '';
+    drawerBackdrop.style.transition = '';
+  }
+
+  shell.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) {
+        gesture = null;
+        return;
+      }
+      if (!bottomSheet.classList.contains('hidden')) return;
+      if (document.getElementById('splashOverlay')) return;
+      if (document.querySelector('.is-reordering')) return;
+
+      const touch = e.touches[0];
+      const drawerOpen = sideDrawer.classList.contains('open');
+
+      if (!drawerOpen) {
+        const target = e.target;
+        if (
+          target instanceof Element &&
+          target.closest('.drag-handle, .wheel-picker-wrap, input, textarea, select')
+        ) {
+          return;
+        }
+        if (isInsideHorizScroller(target)) return;
+      }
+
+      const shellRect = shell.getBoundingClientRect();
+      gesture = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        relStartX: touch.clientX - shellRect.left,
+        startTime: Date.now(),
+        mode: drawerOpen ? 'pending-drawer-close' : 'pending',
+        drawerWidth: sideDrawer.offsetWidth || Math.min(330, shellRect.width * 0.84),
+        lastDx: 0,
+      };
+    },
+    { passive: true }
+  );
+
+  shell.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!gesture || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - gesture.startX;
+      const dy = touch.clientY - gesture.startY;
+      gesture.lastDx = dx;
+
+      if (gesture.mode === 'pending' || gesture.mode === 'pending-drawer-close') {
+        if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) {
+          gesture = null;
+          return;
+        }
+        if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+          if (gesture.mode === 'pending-drawer-close') {
+            if (dx < 0) {
+              gesture.mode = 'drawer-close';
+              sideDrawer.classList.add('dragging');
+              drawerBackdrop.style.transition = 'none';
+            } else {
+              gesture = null;
+              return;
+            }
+          } else {
+            const canOpenDrawer =
+              dx > 0 &&
+              (gesture.relStartX <= 40 ||
+                (ui.activeModule === 'fit' && ui.activeTab === 'train') ||
+                (ui.activeModule === 'pay' && ui.payMode === 'month'));
+            if (canOpenDrawer) {
+              gesture.mode = 'drawer-open';
+              renderDrawer();
+              drawerBackdrop.classList.remove('hidden');
+              drawerBackdrop.style.transition = 'none';
+              drawerBackdrop.style.opacity = '0';
+              sideDrawer.classList.add('dragging');
+            } else {
+              gesture.mode = 'tab';
+              mainView.style.transition = 'none';
+            }
+          }
+        } else {
+          return;
+        }
+      }
+
+      if (gesture.mode === 'drawer-open') {
+        const tx = Math.min(0, -gesture.drawerWidth + Math.max(0, dx));
+        const ratio = Math.max(0, Math.min(1, dx / gesture.drawerWidth));
+        sideDrawer.style.transform = `translateX(${tx}px)`;
+        drawerBackdrop.style.opacity = String(ratio);
+      } else if (gesture.mode === 'drawer-close') {
+        const tx = Math.min(0, Math.max(-gesture.drawerWidth, dx));
+        const ratio = Math.max(0, Math.min(1, 1 + tx / gesture.drawerWidth));
+        sideDrawer.style.transform = `translateX(${tx}px)`;
+        drawerBackdrop.style.opacity = String(ratio);
+      } else if (gesture.mode === 'tab') {
+        const damped = Math.max(-42, Math.min(42, dx * 0.32));
+        mainView.style.transform = `translateX(${damped}px)`;
+      }
+    },
+    { passive: true }
+  );
+
+  function finishGesture() {
+    if (!gesture) return;
+    const g = gesture;
+    gesture = null;
+    const dx = g.lastDx;
+    const dt = Date.now() - g.startTime;
+
+    if (g.mode === 'drawer-open') {
+      resetDragStyles();
+      if (dx > g.drawerWidth * 0.28 || (dx > 40 && dt < 220)) {
+        openDrawer();
+      } else {
+        closeDrawer();
+      }
+      return;
+    }
+
+    if (g.mode === 'drawer-close') {
+      resetDragStyles();
+      if (dx < -60 || (dx < -30 && dt < 220)) {
+        closeDrawer();
+      } else {
+        openDrawer();
+      }
+      return;
+    }
+
+    if (g.mode === 'tab') {
+      resetDragStyles();
+      const triggered = Math.abs(dx) >= 62 || (Math.abs(dx) >= 36 && dt < 220);
+      if (!triggered) return;
+
+      if (ui.activeModule === 'fit') {
+        const idx = FIT_TAB_ORDER.indexOf(ui.activeTab);
+        if (dx < 0 && idx >= 0 && idx < FIT_TAB_ORDER.length - 1) {
+          switchFitTab(FIT_TAB_ORDER[idx + 1], 'left');
+        } else if (dx > 0 && idx > 0) {
+          switchFitTab(FIT_TAB_ORDER[idx - 1], 'right');
+        }
+      } else if (ui.activeModule === 'pay') {
+        if (dx < 0 && ui.payMode === 'month') {
+          ui.payMode = 'year';
+          renderMain();
+          applyMainSlideAnim('left');
+        } else if (dx > 0 && ui.payMode === 'year') {
+          ui.payMode = 'month';
+          renderMain();
+          applyMainSlideAnim('right');
+        }
+      }
+    }
+  }
+
+  shell.addEventListener('touchend', finishGesture, { passive: true });
+  shell.addEventListener('touchcancel', () => {
+    if (!gesture) return;
+    const mode = gesture.mode;
+    gesture = null;
+    resetDragStyles();
+    if (mode === 'drawer-open') closeDrawer();
+    else if (mode === 'drawer-close') openDrawer();
+  }, { passive: true });
+}
+
 renderAll();
+initSwipeNavigation();
 runAutoPullOnLaunch();
 checkForAppUpdate({ silent: true });

@@ -1,6 +1,7 @@
 package com.shawnho.syncfit;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -10,7 +11,17 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -19,7 +30,12 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.Locale;
 
 @CapacitorPlugin(name = "RestAlarm")
 public class RestAlarmPlugin extends Plugin {
@@ -33,6 +49,13 @@ public class RestAlarmPlugin extends Plugin {
     public static final String KEY_IS_RINGING = "isRinging";
     public static final String KEY_ACTIVE_TOKEN = "activeToken";
     public static final String KEY_DISMISSED_TOKEN = "dismissedToken";
+    public static final String KEY_TONE_URI = "toneUri";
+    public static final String KEY_TONE_TITLE = "toneTitle";
+    public static final String KEY_TONE_TYPE = "toneType"; // "default" | "system" | "custom"
+
+    private static final long MAX_CUSTOM_TONE_BYTES = 20L * 1024L * 1024L;
+    private static final long PREVIEW_DURATION_MS = 4500L;
+    private static final String CUSTOM_TONE_PREFIX = "custom_alarm_tone_";
 
     public static final String ACTION_ALARM_FIRED = "com.shawnho.syncfit.ACTION_ALARM_FIRED";
     public static final String ACTION_STOP_ALARM = "com.shawnho.syncfit.ACTION_STOP_ALARM";
@@ -47,6 +70,372 @@ public class RestAlarmPlugin extends Plugin {
     private static final int REQ_OPEN_SHOW = 2002;
     private static final int REQ_CANCEL_ACTION = 2003;
     private static final int REQ_POST_NOTIF_PERM = 9001;
+
+    private MediaPlayer previewPlayer;
+    private final Handler previewHandler = new Handler(Looper.getMainLooper());
+    private final Runnable stopPreviewRunnable = this::stopPreviewInternal;
+
+    @Override
+    protected void handleOnDestroy() {
+        stopPreviewInternal();
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void getAlarmTone(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String toneType = prefs.getString(KEY_TONE_TYPE, "default");
+        String toneTitle = prefs.getString(KEY_TONE_TITLE, "");
+        String toneUri = prefs.getString(KEY_TONE_URI, "");
+
+        if ("custom".equals(toneType) && (toneUri == null || toneUri.isEmpty() || !new File(toneUri).exists())) {
+            toneType = "default";
+            toneTitle = "";
+            prefs.edit()
+                .putString(KEY_TONE_TYPE, "default")
+                .putString(KEY_TONE_URI, "")
+                .putString(KEY_TONE_TITLE, "")
+                .apply();
+        }
+        if (toneType == null || toneType.isEmpty()) {
+            toneType = "default";
+        }
+        JSObject ret = new JSObject();
+        ret.put("toneType", toneType);
+        ret.put("toneTitle", (toneTitle == null || toneTitle.trim().isEmpty()) ? "系統預設鬧鐘" : toneTitle);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickSystemRingtone(PluginCall call) {
+        stopPreviewInternal();
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String toneType = prefs.getString(KEY_TONE_TYPE, "default");
+        String toneUri = prefs.getString(KEY_TONE_URI, "");
+
+        Uri defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        Uri existingUri = defaultUri;
+        if ("system".equals(toneType) && toneUri != null && !toneUri.isEmpty()) {
+            try {
+                existingUri = Uri.parse(toneUri);
+            } catch (Exception ignored) {
+                existingUri = defaultUri;
+            }
+        }
+
+        Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "選擇計時鬧鐘鈴聲");
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+        if (defaultUri != null) {
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, defaultUri);
+        }
+        if (existingUri != null) {
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri);
+        }
+        startActivityForResult(call, intent, "handleRingtonePickerResult");
+    }
+
+    @ActivityCallback
+    @SuppressWarnings("deprecation")
+    private void handleRingtonePickerResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Uri uri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+        if (uri == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        Context ctx = getContext();
+        String title = "系統鈴聲";
+        try {
+            Ringtone ringtone = RingtoneManager.getRingtone(ctx, uri);
+            if (ringtone != null) {
+                String rtTitle = ringtone.getTitle(ctx);
+                if (rtTitle != null && !rtTitle.trim().isEmpty()) {
+                    title = rtTitle.trim();
+                }
+            }
+        } catch (Exception ignored) {
+            // Keep fallback title
+        }
+
+        deleteCustomToneFiles(ctx, null);
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_TONE_TYPE, "system")
+            .putString(KEY_TONE_URI, uri.toString())
+            .putString(KEY_TONE_TITLE, title)
+            .apply();
+
+        JSObject ret = new JSObject();
+        ret.put("cancelled", false);
+        ret.put("toneType", "system");
+        ret.put("toneTitle", title);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickCustomAudio(PluginCall call) {
+        stopPreviewInternal();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("audio/*");
+        startActivityForResult(call, intent, "handleCustomAudioResult");
+    }
+
+    @ActivityCallback
+    private void handleCustomAudioResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (result == null || result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Context ctx = getContext();
+        Uri srcUri = result.getData().getData();
+        String displayName = queryDisplayName(ctx, srcUri);
+        String ext = extractSafeAudioExtension(displayName);
+        File outFile = new File(ctx.getFilesDir(), CUSTOM_TONE_PREFIX + System.currentTimeMillis() + ext);
+
+        try (InputStream is = ctx.getContentResolver().openInputStream(srcUri)) {
+            if (is == null) {
+                call.reject("無法讀取選擇的音檔");
+                return;
+            }
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                byte[] buf = new byte[8192];
+                long total = 0L;
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_CUSTOM_TONE_BYTES) {
+                        fos.close();
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
+                        call.reject("音檔超過 20MB 上限");
+                        return;
+                    }
+                    fos.write(buf, 0, n);
+                }
+                fos.flush();
+            }
+        } catch (Exception err) {
+            if (outFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outFile.delete();
+            }
+            call.reject("匯入音檔失敗：" + err.getMessage());
+            return;
+        }
+
+        deleteCustomToneFiles(ctx, outFile.getName());
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_TONE_TYPE, "custom")
+            .putString(KEY_TONE_URI, outFile.getAbsolutePath())
+            .putString(KEY_TONE_TITLE, displayName)
+            .apply();
+
+        JSObject ret = new JSObject();
+        ret.put("cancelled", false);
+        ret.put("toneType", "custom");
+        ret.put("toneTitle", displayName);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void resetAlarmTone(PluginCall call) {
+        stopPreviewInternal();
+        Context ctx = getContext();
+        deleteCustomToneFiles(ctx, null);
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_TONE_TYPE, "default")
+            .putString(KEY_TONE_URI, "")
+            .putString(KEY_TONE_TITLE, "")
+            .apply();
+
+        JSObject ret = new JSObject();
+        ret.put("toneType", "default");
+        ret.put("toneTitle", "系統預設鬧鐘");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void previewAlarmTone(PluginCall call) {
+        stopPreviewInternal();
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String toneType = prefs.getString(KEY_TONE_TYPE, "default");
+        String toneUri = prefs.getString(KEY_TONE_URI, "");
+
+        AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+
+        MediaPlayer mp = tryBuildPreviewPlayer(ctx, attrs, toneType, toneUri);
+        if (mp == null) {
+            mp = tryBuildPreviewPlayer(ctx, attrs, "default", "");
+        }
+        if (mp == null) {
+            call.reject("無法試聽目前鈴聲");
+            return;
+        }
+        try {
+            mp.setOnCompletionListener(player -> stopPreviewInternal());
+            mp.setLooping(true);
+            mp.start();
+            previewPlayer = mp;
+            previewHandler.removeCallbacks(stopPreviewRunnable);
+            previewHandler.postDelayed(stopPreviewRunnable, PREVIEW_DURATION_MS);
+            JSObject ret = new JSObject();
+            ret.put("playing", true);
+            call.resolve(ret);
+        } catch (Exception err) {
+            try {
+                mp.release();
+            } catch (Exception ignored) {
+                // Ignore
+            }
+            call.reject("無法播放鈴聲：" + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stopPreviewTone(PluginCall call) {
+        stopPreviewInternal();
+        JSObject ret = new JSObject();
+        ret.put("playing", false);
+        call.resolve(ret);
+    }
+
+    private MediaPlayer tryBuildPreviewPlayer(Context ctx, AudioAttributes attrs, String toneType, String toneUri) {
+        MediaPlayer mp = new MediaPlayer();
+        try {
+            mp.setAudioAttributes(attrs);
+            if ("custom".equals(toneType) && toneUri != null && !toneUri.isEmpty()) {
+                File f = new File(toneUri);
+                if (!f.exists()) {
+                    mp.release();
+                    return null;
+                }
+                mp.setDataSource(toneUri);
+            } else if ("system".equals(toneType) && toneUri != null && !toneUri.isEmpty()) {
+                mp.setDataSource(ctx, Uri.parse(toneUri));
+            } else {
+                Uri defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (defaultUri == null) {
+                    defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                if (defaultUri == null) {
+                    defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                }
+                if (defaultUri == null) {
+                    mp.release();
+                    return null;
+                }
+                mp.setDataSource(ctx, defaultUri);
+            }
+            mp.prepare();
+            return mp;
+        } catch (Exception ignored) {
+            try {
+                mp.release();
+            } catch (Exception releaseIgnored) {
+                // Ignore
+            }
+            return null;
+        }
+    }
+
+    private void stopPreviewInternal() {
+        previewHandler.removeCallbacks(stopPreviewRunnable);
+        if (previewPlayer != null) {
+            try {
+                if (previewPlayer.isPlaying()) {
+                    previewPlayer.stop();
+                }
+            } catch (Exception ignored) {
+                // Ignore
+            }
+            try {
+                previewPlayer.release();
+            } catch (Exception ignored) {
+                // Ignore
+            }
+            previewPlayer = null;
+        }
+    }
+
+    private static void deleteCustomToneFiles(Context ctx, String keepFileName) {
+        File dir = ctx.getFilesDir();
+        if (dir == null) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.getName().startsWith(CUSTOM_TONE_PREFIX)
+                && (keepFileName == null || !f.getName().equals(keepFileName))) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
+    private static String queryDisplayName(Context ctx, Uri uri) {
+        String name = "自訂鈴聲";
+        try (Cursor cursor = ctx.getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String val = cursor.getString(idx);
+                    if (val != null && !val.trim().isEmpty()) {
+                        name = val.trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Keep fallback
+        }
+        return name;
+    }
+
+    private static String extractSafeAudioExtension(String fileName) {
+        if (fileName == null) return ".audio";
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) return ".audio";
+        String ext = fileName.substring(dot).toLowerCase(Locale.ROOT);
+        switch (ext) {
+            case ".mp3":
+            case ".m4a":
+            case ".wav":
+            case ".ogg":
+            case ".flac":
+            case ".aac":
+            case ".opus":
+                return ext;
+            default:
+                return ".audio";
+        }
+    }
 
     @PluginMethod
     public void requestPermissions(PluginCall call) {
@@ -78,6 +467,7 @@ public class RestAlarmPlugin extends Plugin {
 
     @PluginMethod
     public void schedule(PluginCall call) {
+        stopPreviewInternal();
         Context ctx = getContext();
         Long endTimeObj = call.getLong("endTimeMs", 0L);
         long endTimeMs = endTimeObj != null ? endTimeObj : 0L;
@@ -145,6 +535,7 @@ public class RestAlarmPlugin extends Plugin {
 
     @PluginMethod
     public void triggerNow(PluginCall call) {
+        stopPreviewInternal();
         Context ctx = getContext();
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         Long reqEndObj = call.getLong("endTimeMs", 0L);

@@ -1970,3 +1970,81 @@ body.kb-open .bottom-sheet {
   word-break: break-word;
   line-height: 1.45;
 }
+
+/* Muscle Part Badges & Secondary Filter Row */
+.badge-muscle-chest { background: rgba(248, 113, 113, 0.16); color: #FCA5A5; }
+.badge-muscle-back { background: rgba(52, 211, 153, 0.16); color: #6EE7B7; }
+.badge-muscle-legs { background: rgba(251, 191, 36, 0.16); color: #FCD34D; }
+.badge-muscle-shoulders { background: rgba(56, 189, 248, 0.16); color: #7DD3FC; }
+.badge-muscle-arms { background: rgba(167, 139, 250, 0.16); color: #C4B5FD; }
+.badge-muscle-core { background: rgba(251, 146, 60, 0.16); color: #FDBA74; }
+
+.filter-pills.muscle-pills {
+  margin-top: -4px;
+  margin-bottom: 10px;
+}
+.filter-pills.muscle-pills .filter-pill {
+  padding: 5px 11px;
+  font-size: 12px;
+}
+
+/* Alarm Ringtone Settings Sheet */
+.tone-current-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #101116;
+  border: 1px solid rgba(115, 139, 255, 0.28);
+  border-radius: 14px;
+  padding: 12px 13px;
+  margin-bottom: 12px;
+}
+.tone-current-meta {
+  min-width: 0;
+  flex: 1;
+}
+.tone-current-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tone-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.tone-option-row.active {
+  border-color: var(--accent);
+  background: rgba(115, 139, 255, 0.1);
+}
+
+/* Horizontal Swipe Navigation & Drawer Drag */
+@keyframes tabSlideFromRight {
+  from { opacity: 0.72; transform: translateX(26px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes tabSlideFromLeft {
+  from { opacity: 0.72; transform: translateX(-26px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.main-view.slide-from-right {
+  animation: tabSlideFromRight 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.main-view.slide-from-left {
+  animation: tabSlideFromLeft 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.side-drawer.dragging {
+  transition: none !important;
+}

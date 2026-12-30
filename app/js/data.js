@@ -56,6 +56,17 @@ export const CATEGORY_META = {
   aux: { id: 'aux', label: '輔項', short: '輔', color: '#34D399', bg: 'rgba(52, 211, 153, 0.16)' },
 };
 
+export const MUSCLE_META = {
+  chest: { id: 'chest', label: '胸', color: '#F87171', bg: 'rgba(248, 113, 113, 0.16)' },
+  back: { id: 'back', label: '背', color: '#34D399', bg: 'rgba(52, 211, 153, 0.16)' },
+  legs: { id: 'legs', label: '腿', color: '#FBBF24', bg: 'rgba(251, 191, 36, 0.16)' },
+  shoulders: { id: 'shoulders', label: '肩', color: '#38BDF8', bg: 'rgba(56, 189, 248, 0.16)' },
+  arms: { id: 'arms', label: '臂', color: '#A78BFA', bg: 'rgba(167, 139, 250, 0.16)' },
+  core: { id: 'core', label: '腹', color: '#FB923C', bg: 'rgba(251, 146, 60, 0.16)' },
+};
+
+export const MUSCLE_ORDER = ['chest', 'back', 'legs', 'shoulders', 'arms', 'core'];
+
 export const DAY_COLOR_PALETTE = [
   '#738BFF',
   '#34D399',
@@ -74,36 +85,36 @@ export const DAY_COLORS = {
   'PULL B': '#38BDF8',
 };
 
-// Pure weight-free Exercise Library (name, category, defaultSets, defaultReps, defaultRestSec, isBodyweight)
+// Pure weight-free Exercise Library (name, category, muscle, defaultSets, defaultReps, defaultRestSec, isBodyweight)
 export const INITIAL_EXERCISES = [
   // 主項
-  { id: 'ex_bench', name: '槓鈴臥推', category: 'main', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_squat', name: '槓鈴深蹲', category: 'main', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_deadlift', name: '傳統槓鈴硬拉', category: 'main', defaultSets: 3, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_ohp', name: '實力推', category: 'main', defaultSets: 4, defaultReps: 10, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_row_sup', name: '反握槓鈴划船', category: 'main', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_pullup_pro', name: '正握引體', category: 'main', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
+  { id: 'ex_bench', name: '槓鈴臥推', category: 'main', muscle: 'chest', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_squat', name: '槓鈴深蹲', category: 'main', muscle: 'legs', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_deadlift', name: '傳統槓鈴硬拉', category: 'main', muscle: 'legs', defaultSets: 3, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_ohp', name: '實力推', category: 'main', muscle: 'shoulders', defaultSets: 4, defaultReps: 10, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_row_sup', name: '反握槓鈴划船', category: 'main', muscle: 'back', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_pullup_pro', name: '正握引體', category: 'main', muscle: 'back', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
 
   // 變式
-  { id: 'ex_cgbp', name: '窄距槓鈴臥推', category: 'variant', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_pause_sq', name: '暫停槓鈴深蹲', category: 'variant', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_rdl', name: 'RDL', category: 'variant', defaultSets: 3, defaultReps: 8, defaultRestSec: 180, isBodyweight: false },
-  { id: 'ex_row_pro', name: '正握槓鈴划船', category: 'variant', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_pullup_neu', name: '對握引體', category: 'variant', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
+  { id: 'ex_cgbp', name: '窄距槓鈴臥推', category: 'variant', muscle: 'chest', defaultSets: 5, defaultReps: 5, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_pause_sq', name: '暫停槓鈴深蹲', category: 'variant', muscle: 'legs', defaultSets: 6, defaultReps: 6, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_rdl', name: 'RDL', category: 'variant', muscle: 'legs', defaultSets: 3, defaultReps: 8, defaultRestSec: 180, isBodyweight: false },
+  { id: 'ex_row_pro', name: '正握槓鈴划船', category: 'variant', muscle: 'back', defaultSets: 5, defaultReps: 8, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_pullup_neu', name: '對握引體', category: 'variant', muscle: 'back', defaultSets: 5, defaultReps: 8, defaultRestSec: 180, isBodyweight: true },
 
   // 輔項
-  { id: 'ex_inc_bench', name: '上斜啞鈴臥推', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 150, isBodyweight: false },
-  { id: 'ex_fly', name: '龍門架夾胸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_bulgarian', name: '保加利亞蹲', category: 'aux', defaultSets: 2, defaultReps: 10, defaultRestSec: 120, isBodyweight: false },
-  { id: 'ex_leg_ext', name: '腿屈伸', category: 'aux', defaultSets: 2, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_lat_raise', name: '側平舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_oh_tri', name: '過頭臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_kickback', name: '俯身臂屈伸', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_sa_pulldown', name: '單臂下拉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 60, isBodyweight: false },
-  { id: 'ex_lat_pulldown', name: '高位下拉', category: 'aux', defaultSets: 4, defaultReps: 12, defaultRestSec: 120, isBodyweight: false },
-  { id: 'ex_rear_delt', name: '後束飛鳥', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_ext_curl', name: '肩伸彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
-  { id: 'ex_flex_curl', name: '單手肩屈彎舉', category: 'aux', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_inc_bench', name: '上斜啞鈴臥推', category: 'aux', muscle: 'chest', defaultSets: 3, defaultReps: 12, defaultRestSec: 150, isBodyweight: false },
+  { id: 'ex_fly', name: '龍門架夾胸', category: 'aux', muscle: 'chest', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_bulgarian', name: '保加利亞蹲', category: 'aux', muscle: 'legs', defaultSets: 2, defaultReps: 10, defaultRestSec: 120, isBodyweight: false },
+  { id: 'ex_leg_ext', name: '腿屈伸', category: 'aux', muscle: 'legs', defaultSets: 2, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_lat_raise', name: '側平舉', category: 'aux', muscle: 'shoulders', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_oh_tri', name: '過頭臂屈伸', category: 'aux', muscle: 'arms', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_kickback', name: '俯身臂屈伸', category: 'aux', muscle: 'arms', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_sa_pulldown', name: '單臂下拉', category: 'aux', muscle: 'back', defaultSets: 3, defaultReps: 12, defaultRestSec: 60, isBodyweight: false },
+  { id: 'ex_lat_pulldown', name: '高位下拉', category: 'aux', muscle: 'back', defaultSets: 4, defaultReps: 12, defaultRestSec: 120, isBodyweight: false },
+  { id: 'ex_rear_delt', name: '後束飛鳥', category: 'aux', muscle: 'shoulders', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_ext_curl', name: '肩伸彎舉', category: 'aux', muscle: 'arms', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
+  { id: 'ex_flex_curl', name: '單手肩屈彎舉', category: 'aux', muscle: 'arms', defaultSets: 3, defaultReps: 12, defaultRestSec: 90, isBodyweight: false },
 ];
 
 // Default training menu — workingWeight lives on each plan item!
@@ -210,4 +221,5 @@ export const INITIAL_SETTINGS = {
   autoStartRestOnCheck: false,
   enableSound: true,
   enableVibrate: true,
+  webAlarmTone: 'classic',
 };
