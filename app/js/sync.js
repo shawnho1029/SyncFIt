@@ -84,6 +84,12 @@ async function postToGAS(webAppUrl, payload, errorPrefix = '同步失敗') {
 
   const data = await res.json().catch(() => ({ ok: true }));
   if (data.error) {
+    if (
+      String(data.error).startsWith('Unknown action: syncConfig') ||
+      String(data.error).startsWith('Unknown action: pullConfig')
+    ) {
+      throw new Error('試算表的 Apps Script 尚未更新至 v5（含動作庫／課表同步），請貼上新版 Code.gs 並建立新版本部署');
+    }
     if (String(data.error).startsWith('Unknown action: pull')) {
       throw new Error('試算表的 Apps Script 尚未更新至 v4 雙向同步版，請先貼上新版 Code.gs 並建立新版本部署');
     }
@@ -214,4 +220,32 @@ export async function pullAllFromGAS(webAppUrl, settings) {
     sessions: Array.isArray(result.sessions) ? result.sessions : [],
     payEntries: Array.isArray(result.payEntries) ? result.payEntries : [],
   };
+}
+
+export async function syncConfigToGAS(webAppUrl, config, settings) {
+  if (settings.readOnlyMode) {
+    throw new Error('目前為唯讀模式，無法上傳寫入試算表');
+  }
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'syncConfig',
+      spreadsheetId: settings.spreadsheetId,
+      config,
+    },
+    '設定同步失敗'
+  );
+  return data.result || data;
+}
+
+export async function pullConfigFromGAS(webAppUrl, settings) {
+  const data = await postToGAS(
+    webAppUrl,
+    {
+      action: 'pullConfig',
+      spreadsheetId: settings.spreadsheetId,
+    },
+    '拉取動作庫與課表失敗'
+  );
+  return data.result || { found: false };
 }

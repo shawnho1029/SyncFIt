@@ -27,6 +27,9 @@ function doPost(e) {
     if (payload.action === 'pullAll') {
       return jsonResponse({ ok: true, result: handlePullAll(ss) });
     }
+    if (payload.action === 'pullConfig') {
+      return jsonResponse({ ok: true, result: handlePullConfig(ss) });
+    }
 
     return jsonResponse({ error: '此網址為唯讀檢視專用，不允許上傳寫入', readOnly: true });
   } catch (err) {
@@ -284,6 +287,55 @@ function handlePullAll(ss) {
     }
   }
   return { fitTabs: fitTabs, payTabs: payTabs, sessions: sessions, payEntries: payEntries };
+}
+
+var CONFIG_TAB_NAME = 'SYNCFIT CONFIG';
+
+function handlePullConfig(ss) {
+  var sheet = ss.getSheetByName(CONFIG_TAB_NAME);
+  if (!sheet) return { found: false, tab: CONFIG_TAB_NAME };
+  var values = sheet.getDataRange().getValues();
+  if (!values || values.length <= 1) return { found: false, tab: CONFIG_TAB_NAME };
+
+  var rawMap = {};
+  var chunkMap = {};
+  for (var r = 1; r < values.length; r++) {
+    var key = String(values[r][0] || '').trim();
+    var val = String(values[r][1] !== undefined && values[r][1] !== null ? values[r][1] : '');
+    if (!key) continue;
+    var cm = key.match(/^(.+)#(\d+)$/);
+    if (cm) {
+      var baseKey = cm[1];
+      var idx = Number(cm[2]);
+      if (!chunkMap[baseKey]) chunkMap[baseKey] = [];
+      chunkMap[baseKey][idx] = val;
+    } else {
+      rawMap[key] = val;
+    }
+  }
+  var chunkKeys = Object.keys(chunkMap);
+  for (var c = 0; c < chunkKeys.length; c++) {
+    var bk = chunkKeys[c];
+    rawMap[bk] = chunkMap[bk].join('');
+  }
+
+  var jsonKeys = ['libraryPacks', 'planPacks', 'penggeRules', 'timerPresets'];
+  var config = {
+    activeLibraryPackId: rawMap.activeLibraryPackId || '',
+    activePlanPackId: rawMap.activePlanPackId || '',
+    updatedAt: rawMap.updatedAt || '',
+  };
+  for (var j = 0; j < jsonKeys.length; j++) {
+    var jk = jsonKeys[j];
+    if (rawMap[jk]) {
+      try {
+        config[jk] = JSON.parse(rawMap[jk]);
+      } catch (err) {
+        // Skip malformed chunk
+      }
+    }
+  }
+  return { found: true, tab: CONFIG_TAB_NAME, config: config };
 }
 
 function jsonResponse(obj) {

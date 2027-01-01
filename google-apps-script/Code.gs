@@ -1,5 +1,5 @@
 /**
- * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v4 雙向整月動態同步 + × 格式版)
+ * SyncFit × Google Sheets — Apps Script 自動同步腳本 (v5 雙向整月動態同步 + 動作庫/課表設定同步版)
  *
  * 更新方法（網址不會變！不用重新貼回 App）：
  * 1. 開啟試算表 →「擴充功能」→「Apps Script」
@@ -43,6 +43,14 @@ function doPost(e) {
       return jsonResponse({ ok: true, result: handlePullAll(ss, payload) });
     }
 
+    if (payload.action === 'syncConfig') {
+      return jsonResponse({ ok: true, result: handleSyncConfig(ss, payload) });
+    }
+
+    if (payload.action === 'pullConfig') {
+      return jsonResponse({ ok: true, result: handlePullConfig(ss) });
+    }
+
     // Legacy single-day fallback routes cleanly
     if (payload.action === 'syncWorkout' && payload.session) {
       return jsonResponse({
@@ -74,7 +82,7 @@ function doPost(e) {
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'SyncFit Google Sheets Bridge v4 (Two-Way + ×)',
+    service: 'SyncFit Google Sheets Bridge v5 (Two-Way FIT/PAY + Library/Plan Config)',
   });
 }
 
@@ -746,6 +754,102 @@ function handleSyncPayMonth(ss, payload) {
   }
 
   return { tab: targetTab, syncedCount: entries.length };
+}
+
+var CONFIG_TAB_NAME = 'SYNCFIT CONFIG';
+var CONFIG_CHUNK_SIZE = 40000;
+
+function handleSyncConfig(ss, payload) {
+  var config = payload.config || {};
+  var updatedAt = config.updatedAt || new Date().toISOString();
+  var sheet = ss.getSheetByName(CONFIG_TAB_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIG_TAB_NAME, ss.getSheets().length);
+  }
+
+  var keys = ['libraryPacks', 'activeLibraryPackId', 'planPacks', 'activePlanPackId', 'penggeRules', 'timerPresets', 'updatedAt'];
+  var rows = [['Key', 'Value', 'UpdatedAt']];
+
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === 'updatedAt') {
+      rows.push(['updatedAt', updatedAt, updatedAt]);
+      continue;
+    }
+    if (config[k] === undefined || config[k] === null) continue;
+    var serialized = typeof config[k] === 'string' ? config[k] : JSON.stringify(config[k]);
+    if (serialized.length <= CONFIG_CHUNK_SIZE) {
+      rows.push([k, serialized, updatedAt]);
+    } else {
+      var part = 0;
+      for (var pos = 0; pos < serialized.length; pos += CONFIG_CHUNK_SIZE) {
+        rows.push([k + '#' + part, serialized.slice(pos, pos + CONFIG_CHUNK_SIZE), updatedAt]);
+        part++;
+      }
+    }
+  }
+
+  sheet.clearContents();
+  sheet.getRange(1, 1, rows.length, 3).setValues(rows);
+  return {
+    tab: CONFIG_TAB_NAME,
+    updatedAt: updatedAt,
+    libraryPacksCount: Array.isArray(config.libraryPacks) ? config.libraryPacks.length : 0,
+    planPacksCount: Array.isArray(config.planPacks) ? config.planPacks.length : 0,
+  };
+}
+
+function handlePullConfig(ss) {
+  var sheet = ss.getSheetByName(CONFIG_TAB_NAME);
+  if (!sheet) {
+    return { found: false, tab: CONFIG_TAB_NAME };
+  }
+  var values = sheet.getDataRange().getValues();
+  if (!values || values.length <= 1) {
+    return { found: false, tab: CONFIG_TAB_NAME };
+  }
+
+  var rawMap = {};
+  var chunkMap = {};
+  for (var r = 1; r < values.length; r++) {
+    var key = String(values[r][0] || '').trim();
+    var val = String(values[r][1] !== undefined && values[r][1] !== null ? values[r][1] : '');
+    if (!key) continue;
+    var cm = key.match(/^(.+)#(\d+)$/);
+    if (cm) {
+      var baseKey = cm[1];
+      var idx = Number(cm[2]);
+      if (!chunkMap[baseKey]) chunkMap[baseKey] = [];
+      chunkMap[baseKey][idx] = val;
+    } else {
+      rawMap[key] = val;
+    }
+  }
+
+  var chunkKeys = Object.keys(chunkMap);
+  for (var c = 0; c < chunkKeys.length; c++) {
+    var bk = chunkKeys[c];
+    rawMap[bk] = chunkMap[bk].join('');
+  }
+
+  var jsonKeys = ['libraryPacks', 'planPacks', 'penggeRules', 'timerPresets'];
+  var config = {
+    activeLibraryPackId: rawMap.activeLibraryPackId || '',
+    activePlanPackId: rawMap.activePlanPackId || '',
+    updatedAt: rawMap.updatedAt || '',
+  };
+  for (var j = 0; j < jsonKeys.length; j++) {
+    var jk = jsonKeys[j];
+    if (rawMap[jk]) {
+      try {
+        config[jk] = JSON.parse(rawMap[jk]);
+      } catch (err) {
+        // Skip malformed chunk
+      }
+    }
+  }
+
+  return { found: true, tab: CONFIG_TAB_NAME, config: config };
 }
 
 function jsonResponse(obj) {

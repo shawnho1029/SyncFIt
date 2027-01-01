@@ -292,6 +292,7 @@ public class RestAlarmService extends Service {
                 ed.putLong(RestAlarmPlugin.KEY_ACTIVE_TOKEN, 0L);
             }
             ed.apply();
+            RestAlarmPlugin.notifyAlarmStopped();
         }
 
         handler.removeCallbacks(autoStopRunnable);

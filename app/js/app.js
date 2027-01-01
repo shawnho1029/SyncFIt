@@ -37,6 +37,8 @@ import {
   pullFitMonthFromGAS,
   pullPayMonthFromGAS,
   pullAllFromGAS,
+  syncConfigToGAS,
+  pullConfigFromGAS,
 } from './sync.js';
 
 // ==================== HELPERS ====================
@@ -109,20 +111,38 @@ function backfillTemplateSnapshots(planPacks, libraryPacks) {
   for (const ex of INITIAL_EXERCISES) {
     if (!lookup[ex.id]) lookup[ex.id] = ex;
   }
-  // Strictly non-destructive: only fill missing muscle tags on existing library items
+
+  // Prefer user's own existing plan pack weights when backfilling missing library workingWeight
+  const planWeightMap = {};
+  for (const p of planPacks || []) {
+    for (const tpl of p.templates || []) {
+      for (const item of tpl.items || []) {
+        const w = Number(item.workingWeight) || 0;
+        if (item.exerciseId && w > 0 && planWeightMap[item.exerciseId] === undefined) {
+          planWeightMap[item.exerciseId] = w;
+        }
+      }
+    }
+  }
+  const seedWeightMap = {};
+  for (const ex of INITIAL_EXERCISES) {
+    seedWeightMap[ex.id] = Number(ex.workingWeight) || 0;
+  }
+
+  // Strictly non-destructive: only fill missing muscle or missing workingWeight
   for (const pack of libraryPacks || []) {
     pack.exercises = (pack.exercises || []).map((ex) => {
       if (!ex) return ex;
       let next = ex;
-      if ('workingWeight' in next) {
-        next = { ...next };
-        delete next.workingWeight;
-      }
       if (!next.muscle) {
         const inferred = inferExerciseMuscle(next);
         if (inferred) {
           next = { ...next, muscle: inferred };
         }
+      }
+      if (typeof next.workingWeight !== 'number') {
+        const filled = next.isBodyweight ? 0 : (planWeightMap[next.id] ?? seedWeightMap[next.id] ?? 0);
+        next = { ...next, workingWeight: filled };
       }
       return next;
     });
@@ -481,6 +501,9 @@ function createDraftForDay(dayType, date = todayISO(), week = state.settings.cur
     dayType: tpl ? tpl.id : 'Day 1',
     cycleSelection: sel,
     note: '',
+    startedAt: null,
+    endedAt: null,
+    durationSec: 0,
     exercises,
   };
 }
@@ -502,6 +525,9 @@ if (!state.activeDraft || state.activeDraft.date !== launchToday) {
         ? clone(todaySession.cycleSelection)
         : { bpPhase: 'none', bpStageId: 'BP1', sqPhase: 'none', sqStageId: 'SQ1' },
       note: todaySession.note || '',
+      startedAt: todaySession.startedAt || null,
+      endedAt: todaySession.endedAt || null,
+      durationSec: Number(todaySession.durationSec) || 0,
       exercises: clone(todaySession.exercises),
     };
   } else {
@@ -572,7 +598,7 @@ const ui = {
   activeTab: 'train',
   expandedWarmupIds: new Set(),
   expandedLibIds: new Set(),
-  collapsedWorkoutIds: new Set(),
+  expandedWorkoutIds: new Set(),
   lastCheckedExId: null,
   // Calendar state
   calMode: 'month',
@@ -638,6 +664,13 @@ const timer = new TimerEngine(
     updateTimerDisplays(timer.getSnapshot());
     if (ui.activeModule === 'fit' && ui.activeTab === 'timer') {
       ui.timerSubTab = 'running';
+      renderMain();
+    }
+  },
+  () => {
+    updateTimerDisplays(timer.getSnapshot());
+    if (ui.activeModule === 'fit' && ui.activeTab === 'timer') {
+      ui.timerSubTab = 'picker';
       renderMain();
     }
   }
@@ -878,7 +911,40 @@ function renderTopBar() {
   }
 }
 
+let workoutClockInterval = null;
+
+function stopWorkoutClockTicker() {
+  if (workoutClockInterval) {
+    clearInterval(workoutClockInterval);
+    workoutClockInterval = null;
+  }
+}
+
+function formatClockHM(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatElapsedHMS(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+function formatDurationZh(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  if (hh > 0) return `${hh} 小時 ${mm} 分`;
+  if (mm > 0) return `${mm} 分鐘`;
+  return `${s} 秒`;
+}
+
 function renderMain() {
+  stopWorkoutClockTicker();
   if (ui.activeModule === 'pay') {
     renderPayModule();
     return;
@@ -949,7 +1015,7 @@ function renderTrainView() {
       const cat = CATEGORY_META[ex.category] || CATEGORY_META.aux;
       const exDoneCount = ex.sets.filter((s) => s.done).length;
       const allDone = ex.sets.length > 0 && exDoneCount === ex.sets.length;
-      const isCollapsed = ui.collapsedWorkoutIds.has(ex.id);
+      const isCollapsed = !ui.expandedWorkoutIds.has(ex.id);
       const lib = exLibById[ex.exerciseId];
       const baseWeight = Number(ex.sets[0]?.weight) || Number(getPlanWeightsByExId()[ex.exerciseId]) || 0;
       const baseSets = Number(lib?.defaultSets) || ex.sets.length;
@@ -1039,7 +1105,7 @@ function renderTrainView() {
                 <div class="ex-sub tabular">
                   ${
                     isCollapsed
-                      ? `<span>${topWeight}</span><span>·</span><span>休 ${formatShortMS(ex.restSec)}</span>`
+                      ? `<span>${topWeight}</span><span>·</span><span>${ex.sets.length}×${ex.sets[0]?.reps || ex.targetReps || 8}</span><span>·</span><span>休 ${formatShortMS(ex.restSec)}</span>`
                       : `<span>${ex.sets.length} 組</span><span>·</span><span>休 ${formatShortMS(ex.restSec)}</span>`
                   }
                 </div>
@@ -1077,49 +1143,108 @@ function renderTrainView() {
     })
     .join('');
 
-  mainView.innerHTML = `
-    <div class="card card-compact">
-      <div class="session-meta-grid">
-        <div>
-          <label class="field-label">日期</label>
-          <input type="date" id="trainDateInput" value="${draft.date}" />
-        </div>
-        <div>
-          <label class="field-label">週次</label>
-          <div class="week-stepper tabular">
-            <button id="btnWeekDec" aria-label="減少週次">${ICONS.minus(14)}</button>
-            <span class="week-val">W${draft.week}</span>
-            <button id="btnWeekInc" aria-label="增加週次">${ICONS.plus(14)}</button>
+  const isClockRunning = Boolean(draft.startedAt && !draft.endedAt);
+  const isClockFinished = Boolean(draft.startedAt && draft.endedAt);
+  const elapsedNowSec = isClockRunning
+    ? Math.max(0, Math.floor((Date.now() - draft.startedAt) / 1000))
+    : Number(draft.durationSec) || 0;
+
+  let clockBarHtml = '';
+  if (isClockRunning) {
+    clockBarHtml = `
+      <div class="workout-clock-bar running">
+        <div class="workout-clock-info">
+          <span class="workout-live-dot"></span>
+          <div>
+            <div class="workout-clock-title tabular">訓練中 · <span id="workoutElapsedText">${formatElapsedHMS(elapsedNowSec)}</span></div>
+            <div class="workout-clock-sub tabular">開始於 ${formatClockHM(draft.startedAt)}</div>
           </div>
         </div>
+        <div class="workout-clock-actions">
+          <button class="btn btn-sm btn-danger" id="btnEndWorkout">${ICONS.stop(13)} 結束訓練</button>
+        </div>
       </div>
-      <div class="day-pill-row">${dayPillsHtml}</div>
+    `;
+  } else if (isClockFinished) {
+    clockBarHtml = `
+      <div class="workout-clock-bar finished">
+        <div class="workout-clock-info">
+          ${ICONS.clock(16)}
+          <div>
+            <div class="workout-clock-title tabular">已完成 · ${formatDurationZh(elapsedNowSec)}</div>
+            <div class="workout-clock-sub tabular">${formatClockHM(draft.startedAt)} – ${formatClockHM(draft.endedAt)}</div>
+          </div>
+        </div>
+        <div class="workout-clock-actions">
+          <button class="btn btn-sm btn-secondary" id="btnResumeWorkout">繼續</button>
+          <button class="mini-icon-btn" id="btnResetWorkoutClock" title="重置計時" aria-label="重置計時">${ICONS.reset(14)}</button>
+        </div>
+      </div>
+    `;
+  } else {
+    clockBarHtml = `
+      <div class="workout-clock-bar">
+        <div class="workout-clock-info">
+          ${ICONS.clock(16)}
+          <div>
+            <div class="workout-clock-title">尚未開始計時</div>
+            <div class="workout-clock-sub">點擊動作卡片展開組數，按住把手可拖曳排序</div>
+          </div>
+        </div>
+        <div class="workout-clock-actions">
+          <button class="btn btn-sm btn-primary" id="btnStartWorkout">${ICONS.play(12)} 開始訓練</button>
+        </div>
+      </div>
+    `;
+  }
+
+  mainView.innerHTML = `
+    <div class="train-top-grid">
+      <div class="card card-compact">
+        <div class="session-meta-grid">
+          <div>
+            <label class="field-label">日期</label>
+            <input type="date" id="trainDateInput" value="${draft.date}" />
+          </div>
+          <div>
+            <label class="field-label">週次</label>
+            <div class="week-stepper tabular">
+              <button id="btnWeekDec" aria-label="減少週次">${ICONS.minus(14)}</button>
+              <span class="week-val">W${draft.week}</span>
+              <button id="btnWeekInc" aria-label="增加週次">${ICONS.plus(14)}</button>
+            </div>
+          </div>
+        </div>
+        <div class="day-pill-row">${dayPillsHtml}</div>
+      </div>
+
+      <div class="card card-compact cycle-card">
+        <div class="cycle-row">
+          <div class="cycle-lift-tag">BP</div>
+          <select id="selBpPhase">
+            <option value="none" ${draft.cycleSelection.bpPhase === 'none' ? 'selected' : ''}>無</option>
+            <option value="volume" ${draft.cycleSelection.bpPhase === 'volume' ? 'selected' : ''}>儲備</option>
+            <option value="peaking" ${draft.cycleSelection.bpPhase === 'peaking' ? 'selected' : ''}>轉化</option>
+          </select>
+          <select id="selBpStage" ${draft.cycleSelection.bpPhase === 'none' ? 'disabled' : ''}>
+            ${bpStageOptions}
+          </select>
+        </div>
+        <div class="cycle-row">
+          <div class="cycle-lift-tag">SQ</div>
+          <select id="selSqPhase">
+            <option value="none" ${draft.cycleSelection.sqPhase === 'none' ? 'selected' : ''}>無</option>
+            <option value="volume" ${draft.cycleSelection.sqPhase === 'volume' ? 'selected' : ''}>儲備</option>
+            <option value="peaking" ${draft.cycleSelection.sqPhase === 'peaking' ? 'selected' : ''}>轉化</option>
+          </select>
+          <select id="selSqStage" ${draft.cycleSelection.sqPhase === 'none' ? 'disabled' : ''}>
+            ${sqStageOptions}
+          </select>
+        </div>
+      </div>
     </div>
 
-    <div class="card card-compact cycle-card">
-      <div class="cycle-row">
-        <div class="cycle-lift-tag">BP</div>
-        <select id="selBpPhase">
-          <option value="none" ${draft.cycleSelection.bpPhase === 'none' ? 'selected' : ''}>無</option>
-          <option value="volume" ${draft.cycleSelection.bpPhase === 'volume' ? 'selected' : ''}>儲備</option>
-          <option value="peaking" ${draft.cycleSelection.bpPhase === 'peaking' ? 'selected' : ''}>轉化</option>
-        </select>
-        <select id="selBpStage" ${draft.cycleSelection.bpPhase === 'none' ? 'disabled' : ''}>
-          ${bpStageOptions}
-        </select>
-      </div>
-      <div class="cycle-row">
-        <div class="cycle-lift-tag">SQ</div>
-        <select id="selSqPhase">
-          <option value="none" ${draft.cycleSelection.sqPhase === 'none' ? 'selected' : ''}>無</option>
-          <option value="volume" ${draft.cycleSelection.sqPhase === 'volume' ? 'selected' : ''}>儲備</option>
-          <option value="peaking" ${draft.cycleSelection.sqPhase === 'peaking' ? 'selected' : ''}>轉化</option>
-        </select>
-        <select id="selSqStage" ${draft.cycleSelection.sqPhase === 'none' ? 'disabled' : ''}>
-          ${sqStageOptions}
-        </select>
-      </div>
-    </div>
+    ${clockBarHtml}
 
     <div class="stats-strip tabular">
       <div class="stat-box">
@@ -1173,6 +1298,52 @@ function applyCycleAndRebuildDraft() {
 function bindTrainEvents() {
   const draft = state.activeDraft;
 
+  if (draft.startedAt && !draft.endedAt) {
+    workoutClockInterval = setInterval(() => {
+      const el = document.getElementById('workoutElapsedText');
+      if (!el || !state.activeDraft?.startedAt || state.activeDraft?.endedAt) {
+        stopWorkoutClockTicker();
+        return;
+      }
+      el.textContent = formatElapsedHMS(Math.floor((Date.now() - state.activeDraft.startedAt) / 1000));
+    }, 1000);
+  }
+
+  document.getElementById('btnStartWorkout')?.addEventListener('click', () => {
+    draft.startedAt = Date.now();
+    draft.endedAt = null;
+    draft.durationSec = 0;
+    saveState();
+    renderMain();
+    showToast(`開始訓練（${formatClockHM(draft.startedAt)}）`);
+  });
+
+  document.getElementById('btnEndWorkout')?.addEventListener('click', () => {
+    draft.endedAt = Date.now();
+    draft.durationSec = Math.max(0, Math.floor((draft.endedAt - (draft.startedAt || draft.endedAt)) / 1000));
+    const saved = persistActiveDraftToSessions();
+    renderMain();
+    showToast(`已結束並儲存 ${saved.date}（${formatDurationZh(draft.durationSec)}）`);
+  });
+
+  document.getElementById('btnResumeWorkout')?.addEventListener('click', () => {
+    draft.endedAt = null;
+    saveState();
+    renderMain();
+    showToast('已繼續訓練計時');
+  });
+
+  document.getElementById('btnResetWorkoutClock')?.addEventListener('click', () => {
+    openConfirmSheet('重置訓練計時', '清除這次的開始／結束時間紀錄？', '重置', () => {
+      draft.startedAt = null;
+      draft.endedAt = null;
+      draft.durationSec = 0;
+      saveState();
+      renderMain();
+      showToast('已重置訓練計時');
+    });
+  });
+
   document.getElementById('trainDateInput').addEventListener('change', (e) => {
     draft.date = e.target.value;
     saveState();
@@ -1204,6 +1375,7 @@ function bindTrainEvents() {
         clone(draft.cycleSelection)
       );
       ui.lastCheckedExId = null;
+      ui.expandedWorkoutIds.clear();
       saveState();
       renderMain();
     });
@@ -1317,8 +1489,8 @@ function bindTrainEvents() {
     if (action === 'toggleCollapse') {
       if (e.target.closest('.drag-handle')) return;
       const id = btn.dataset.exId;
-      if (ui.collapsedWorkoutIds.has(id)) ui.collapsedWorkoutIds.delete(id);
-      else ui.collapsedWorkoutIds.add(id);
+      if (ui.expandedWorkoutIds.has(id)) ui.expandedWorkoutIds.delete(id);
+      else ui.expandedWorkoutIds.add(id);
       renderMain();
       return;
     }
@@ -1362,8 +1534,8 @@ function bindTrainEvents() {
 
   document.getElementById('btnAddWorkoutEx').addEventListener('click', () => {
     openCategoryExercisePicker((libEx) => {
-      const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || 0;
-      draft.exercises.push({
+      const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || Number(libEx.workingWeight) || 0;
+      const newEx = {
         id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         exerciseId: libEx.id,
         name: libEx.name,
@@ -1378,7 +1550,9 @@ function bindTrainEvents() {
           reps: libEx.defaultReps || 8,
           done: false,
         })),
-      });
+      };
+      draft.exercises.push(newEx);
+      ui.expandedWorkoutIds.add(newEx.id);
       saveState();
       closeSheet();
       renderMain();
@@ -1409,6 +1583,9 @@ function persistActiveDraftToSessions() {
     cycleSelection: clone(draft.cycleSelection),
     cycleTags,
     note: draft.note || '',
+    startedAt: draft.startedAt || null,
+    endedAt: draft.endedAt || null,
+    durationSec: Number(draft.durationSec) || (draft.startedAt && draft.endedAt ? Math.max(0, Math.floor((draft.endedAt - draft.startedAt) / 1000)) : 0),
     synced: false,
     exercises: clone(draft.exercises),
   };
@@ -1781,7 +1958,7 @@ function openCategoryExercisePicker(onSelect, initialCat = 'all', options = {}) 
               <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ex.name)}</strong>
             </div>
             <span class="tabular" style="font-size:12.5px;color:var(--text-dim);flex-shrink:0;">
-              ${ex.isBodyweight ? '徒手 · ' : ''}${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
+              ${ex.isBodyweight ? '徒手 · ' : ex.workingWeight ? `${formatKg(ex.workingWeight)}kg · ` : ''}${ex.defaultSets}×${ex.defaultReps} · ${formatShortMS(ex.defaultRestSec)}
             </span>
           </div>`;
                 })
@@ -1858,7 +2035,7 @@ function openEditWorkoutExSheet(exIdx) {
       });
       body.querySelector('#btnSwapToAnother').addEventListener('click', () => {
         openCategoryExercisePicker((libEx) => {
-          const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || 0;
+          const initW = libEx.isBodyweight ? 0 : getPlanWeightsByExId()[libEx.id] || Number(libEx.workingWeight) || 0;
           state.activeDraft.exercises[exIdx] = {
             ...ex,
             exerciseId: libEx.id,
@@ -2003,6 +2180,14 @@ function buildMonthCalendarHtml(sessionsByDate) {
               </div>
               <span class="tabular" style="font-size:12px;color:var(--text-dim);">${setsCount}組</span>
             </div>
+            ${
+              s.startedAt || s.durationSec
+                ? `<div class="cal-duration-row tabular">
+                     ${ICONS.clock(12)}
+                     <span>${s.startedAt ? `${formatClockHM(s.startedAt)}${s.endedAt ? ` – ${formatClockHM(s.endedAt)}` : ''}` : '訓練時長'}${s.durationSec ? ` · ${formatDurationZh(s.durationSec)}` : ''}</span>
+                   </div>`
+                : ''
+            }
             ${s.exercises
               .map(
                 (ex) => `
@@ -2047,19 +2232,21 @@ function buildMonthCalendarHtml(sessionsByDate) {
       </div>
     </div>
 
-    <div class="card card-compact">
-      <div class="cal-header">
-        <button class="icon-btn" id="btnPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
-        <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
-        <button class="icon-btn" id="btnNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
+    <div class="cal-split-layout">
+      <div class="card card-compact">
+        <div class="cal-header">
+          <button class="icon-btn" id="btnPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
+          <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
+          <button class="icon-btn" id="btnNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
+        </div>
+        <div class="cal-weekdays">
+          <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+        </div>
+        <div class="cal-grid">${cellsHtml}</div>
       </div>
-      <div class="cal-weekdays">
-        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
-      </div>
-      <div class="cal-grid">${cellsHtml}</div>
-    </div>
 
-    ${detailHtml}
+      <div>${detailHtml}</div>
+    </div>
   `;
 }
 
@@ -2116,6 +2303,9 @@ function bindMonthCalendarEvents() {
           sqStageId: 'SQ1',
         },
         note: s.note || '',
+        startedAt: s.startedAt || null,
+        endedAt: s.endedAt || null,
+        durationSec: Number(s.durationSec) || 0,
         exercises: clone(s.exercises),
       };
       saveState();
@@ -2332,7 +2522,10 @@ function buildTemplateEditorHtml() {
         </div>
         <div class="pack-bar-meta tabular">${state.templates.length} 個訓練日 · 共 ${state.planPacks.length} 套方案</div>
       </div>
-      <button class="btn btn-sm btn-secondary" id="btnManagePlanPacks">切換 / 管理</button>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button class="btn btn-sm btn-secondary" id="btnSyncPlanConfig" title="同步動作庫與課表">${ICONS.cloud(14)}</button>
+        <button class="btn btn-sm btn-secondary" id="btnManagePlanPacks">切換 / 管理</button>
+      </div>
     </div>
 
     <div class="card card-compact">
@@ -2614,6 +2807,9 @@ function bindTemplateEditorEvents() {
   document.getElementById('btnManagePlanPacks').addEventListener('click', () => {
     openPlanPacksSheet();
   });
+  document.getElementById('btnSyncPlanConfig')?.addEventListener('click', () => {
+    openConfigSyncSheet();
+  });
 
   const listEl = document.getElementById('planItemsList');
   attachDragReorder(listEl, {
@@ -2688,7 +2884,7 @@ function bindTemplateEditorEvents() {
         ${
           showSyncToggle
             ? `<label class="switch-row" style="cursor:pointer;border-bottom:none;padding:2px 0 10px;">
-                 <span>同步組次至動作庫與課表內同動作</span>
+                 <span>同步重量與組次至動作庫與課表內同動作</span>
                  <input type="checkbox" id="tplItemSyncAll" style="width:18px;height:18px;" />
                </label>`
             : ''
@@ -2782,6 +2978,7 @@ function bindTemplateEditorEvents() {
           item.restSec = vals.restSec;
           let syncMsg = '';
           if (vals.syncAll && libEx) {
+            libEx.workingWeight = libEx.isBodyweight ? 0 : vals.workingWeight;
             libEx.defaultSets = vals.sets;
             libEx.defaultReps = vals.reps;
             libEx.defaultRestSec = vals.restSec;
@@ -2804,7 +3001,7 @@ function bindTemplateEditorEvents() {
         title: libEx.name,
         isBodyweight: Boolean(libEx.isBodyweight),
         initial: {
-          workingWeight: 0,
+          workingWeight: libEx.isBodyweight ? 0 : Number(libEx.workingWeight) || 0,
           sets: libEx.defaultSets || 3,
           reps: libEx.defaultReps || 8,
           restSec: libEx.defaultRestSec || 120,
@@ -2843,6 +3040,7 @@ function bindTemplateEditorEvents() {
         sqStageId: ui.planSimSqStage,
       }
     );
+    ui.expandedWorkoutIds.clear();
     saveState();
     ui.activeTab = 'train';
     renderAll();
@@ -3454,6 +3652,7 @@ function syncExerciseDefaultsToCurrentPlan(ex) {
     let matchedInDay = 0;
     for (const item of tpl.items || []) {
       if (item && item.exerciseId === ex.id) {
+        item.workingWeight = ex.isBodyweight ? 0 : Math.max(0, Number(ex.workingWeight) || 0);
         item.sets = ex.defaultSets;
         item.reps = ex.defaultReps;
         item.restSec = ex.defaultRestSec;
@@ -3461,7 +3660,6 @@ function syncExerciseDefaultsToCurrentPlan(ex) {
         item.category = ex.category;
         item.muscle = ex.muscle || '';
         item.isBodyweight = Boolean(ex.isBodyweight);
-        // Never overwrite item.workingWeight
         count++;
         matchedInDay++;
       }
@@ -3495,12 +3693,13 @@ function renderLibraryView() {
             let detailHtml = '';
             if (expanded) {
               const occ = countPlanOccurrences(ex.id);
+              const wDisp = ex.isBodyweight ? '徒手' : `${formatKg(ex.workingWeight || 0)}kg`;
               detailHtml = `
           <div class="lib-detail-pane" data-no-drag>
             <div class="lib-metrics-bar tabular" style="margin-top:0;">
               <div class="lib-metric">
-                <div class="lib-metric-k">類型</div>
-                <div class="lib-metric-v">${typeLabel}</div>
+                <div class="lib-metric-k">預設重量</div>
+                <div class="lib-metric-v">${wDisp}</div>
               </div>
               <div class="lib-metric">
                 <div class="lib-metric-k">預設組次</div>
@@ -3512,10 +3711,10 @@ function renderLibraryView() {
               </div>
             </div>
             <div style="font-size:11.5px;color:var(--text-dim);margin-top:8px;">
-              重量於「課表」中設定，不固定綁定在動作庫。${occ.count > 0 ? `目前課表出現 ${occ.count} 處（${escapeHtml(occ.dayNames.join('、'))}）。` : ''}
+              可按下方按鈕將此動作的預設重量、組次與組休同步到目前課表方案。${occ.count > 0 ? `目前課表出現 ${occ.count} 處（${escapeHtml(occ.dayNames.join('、'))}）。` : ''}
             </div>
             <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-secondary" data-lib-sync-plan="${ex.id}">${ICONS.swap(13)} 同步組次到課表${occ.count > 0 ? ` (${occ.count})` : ''}</button>
+              <button class="btn btn-sm btn-secondary" data-lib-sync-plan="${ex.id}">${ICONS.swap(13)} 同步到課表${occ.count > 0 ? ` (${occ.count})` : ''}</button>
               <button class="btn btn-sm btn-secondary" data-lib-edit="${ex.id}">${ICONS.edit(13)} 編輯</button>
             </div>
           </div>
@@ -3532,7 +3731,7 @@ function renderLibraryView() {
               <strong style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ex.name)}</strong>
             </div>
             <div class="lib-summary-right tabular">
-              <span>${ex.isBodyweight ? '徒手 · ' : ''}<strong style="color:var(--text);">${ex.defaultSets}×${ex.defaultReps}</strong></span>
+              <span>${ex.isBodyweight ? '徒手 · ' : ex.workingWeight ? `${formatKg(ex.workingWeight)}kg · ` : ''}<strong style="color:var(--text);">${ex.defaultSets}×${ex.defaultReps}</strong></span>
               <span class="badge badge-unsync">${ICONS.hourglass(11)} ${formatShortMS(ex.defaultRestSec)}</span>
             </div>
           </div>
@@ -3552,7 +3751,10 @@ function renderLibraryView() {
         </div>
         <div class="pack-bar-meta tabular">${state.exercises.length} 個動作 · 共 ${state.libraryPacks.length} 套方案</div>
       </div>
-      <button class="btn btn-sm btn-secondary" id="btnManageLibPacks">切換 / 管理</button>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button class="btn btn-sm btn-secondary" id="btnSyncLibConfig" title="同步動作庫與課表">${ICONS.cloud(14)}</button>
+        <button class="btn btn-sm btn-secondary" id="btnManageLibPacks">切換 / 管理</button>
+      </div>
     </div>
 
     <div class="filter-pills">
@@ -3575,6 +3777,9 @@ function renderLibraryView() {
 
   document.getElementById('btnManageLibPacks').addEventListener('click', () => {
     openLibraryPacksSheet();
+  });
+  document.getElementById('btnSyncLibConfig')?.addEventListener('click', () => {
+    openConfigSyncSheet();
   });
 
   mainView.querySelectorAll('[data-lf]').forEach((p) => {
@@ -3657,6 +3862,7 @@ function openExerciseFormSheet(ex) {
     name: '',
     category: 'main',
     muscle: ui.libMuscleFilter !== 'all' ? ui.libMuscleFilter : 'chest',
+    workingWeight: 0,
     defaultSets: 5,
     defaultReps: 5,
     defaultRestSec: 180,
@@ -3699,6 +3905,12 @@ function openExerciseFormSheet(ex) {
             <option value="1" ${data.isBodyweight ? 'selected' : ''}>徒手</option>
           </select>
         </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="field-label">預設重量 (kg)</label>
+          <input type="number" id="exFormWeight" step="0.5" min="0" placeholder="0" value="${data.isBodyweight ? '' : (Number(data.workingWeight) || '')}" ${data.isBodyweight ? 'disabled' : ''} />
+        </div>
         <div>
           <label class="field-label">預設組休（秒）</label>
           <input type="number" id="exFormRest" min="15" max="600" step="15" value="${data.defaultRestSec}" />
@@ -3715,7 +3927,7 @@ function openExerciseFormSheet(ex) {
         </div>
       </div>
       <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px;">
-        提示：重量會在加入「課表」時填寫，方便隨時依狀態調整。
+        提示：儲存後可點「同步到課表」將重量、組次與組休套用到目前課表方案。
       </div>
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
         <button class="btn btn-primary" style="flex:1;" id="btnSaveExForm">儲存</button>
@@ -3724,18 +3936,28 @@ function openExerciseFormSheet(ex) {
       </div>
     `,
     (body) => {
+      const bwSelect = body.querySelector('#exFormBw');
+      const wInput = body.querySelector('#exFormWeight');
+      bwSelect.addEventListener('change', () => {
+        const isBw = bwSelect.value === '1';
+        wInput.disabled = isBw;
+        if (isBw) wInput.value = '';
+      });
+
       function persistExercise(syncToPlan) {
         const name = body.querySelector('#exFormName').value.trim();
         if (!name) return;
+        const isBw = bwSelect.value === '1';
         const updated = {
           id: isNew ? `ex_${Date.now()}` : ex.id,
           name,
           category: body.querySelector('#exFormCat').value,
           muscle: body.querySelector('#exFormMuscle').value,
+          workingWeight: isBw ? 0 : Math.max(0, Number(wInput.value) || 0),
           defaultRestSec: Math.max(15, Number(body.querySelector('#exFormRest').value) || 120),
           defaultSets: Math.max(1, Number(body.querySelector('#exFormSets').value) || 3),
           defaultReps: Math.max(1, Number(body.querySelector('#exFormReps').value) || 8),
-          isBodyweight: body.querySelector('#exFormBw').value === '1',
+          isBodyweight: isBw,
         };
         let targetEx = updated;
         if (isNew) {
@@ -4737,19 +4959,21 @@ function buildPayMonthViewHtml(entriesByDate) {
       </div>
     </div>
 
-    <div class="card card-compact">
-      <div class="cal-header">
-        <button class="icon-btn" id="btnPayPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
-        <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
-        <button class="icon-btn" id="btnPayNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
+    <div class="cal-split-layout">
+      <div class="card card-compact">
+        <div class="cal-header">
+          <button class="icon-btn" id="btnPayPrevMonth" aria-label="上個月">${ICONS.chevronLeft(18)}</button>
+          <div class="cal-month-title tabular">${year} 年 ${month + 1} 月</div>
+          <button class="icon-btn" id="btnPayNextMonth" aria-label="下個月">${ICONS.chevronRight(18)}</button>
+        </div>
+        <div class="cal-weekdays">
+          <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+        </div>
+        <div class="cal-grid">${cellsHtml}</div>
       </div>
-      <div class="cal-weekdays">
-        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
-      </div>
-      <div class="cal-grid">${cellsHtml}</div>
-    </div>
 
-    ${detailHtml}
+      <div>${detailHtml}</div>
+    </div>
   `;
 }
 
@@ -5149,6 +5373,10 @@ function renderDrawer() {
         ${s.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="drSyncPayMonthNow">${ICONS.upload(13)} 上傳本月記帳</button>`}
         <button class="btn btn-sm btn-secondary" id="drPullPayMonthNow">${ICONS.download(13)} 拉取本月記帳</button>
       </div>
+      <div style="display:grid;grid-template-columns:${s.readOnlyMode ? '1fr' : '1fr 1fr'};gap:6px;margin-bottom:6px;">
+        ${s.readOnlyMode ? '' : `<button class="btn btn-sm btn-secondary" id="drSyncConfigNow">${ICONS.upload(13)} 上傳動作庫／課表</button>`}
+        <button class="btn btn-sm btn-secondary" id="drPullConfigNow">${ICONS.download(13)} 拉取動作庫／課表</button>
+      </div>
       <button class="btn btn-sm btn-secondary btn-block" id="drPullAllSheet">${ICONS.cloud(14)} 從試算表拉取全部月份 (FIT + PAY)</button>
       <input type="file" id="drImportFile" accept="application/json,.json" class="hidden" />
     </div>
@@ -5298,6 +5526,18 @@ function renderDrawer() {
     persistDrawerSyncInputs();
     closeDrawer();
     handlePullPayMonthFlow(getActivePayMonthPrefix());
+  });
+
+  document.getElementById('drSyncConfigNow')?.addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    handleSyncConfigFlow();
+  });
+
+  document.getElementById('drPullConfigNow').addEventListener('click', () => {
+    persistDrawerSyncInputs();
+    closeDrawer();
+    handlePullConfigFlow();
   });
 
   document.getElementById('drPullAllSheet').addEventListener('click', () => {
@@ -5904,7 +6144,112 @@ function initSwipeNavigation() {
   }, { passive: true });
 }
 
+async function handleSyncConfigFlow() {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  const config = {
+    libraryPacks: state.libraryPacks,
+    activeLibraryPackId: state.activeLibraryPackId,
+    planPacks: state.planPacks,
+    activePlanPackId: state.activePlanPackId,
+    penggeRules: state.penggeRules,
+    timerPresets: state.timerPresets,
+    updatedAt: new Date().toISOString(),
+  };
+  showToast('正在上傳動作庫、課表與規則...');
+  try {
+    const res = await syncConfigToGAS(state.settings.gasWebAppUrl, config, state.settings);
+    showToast(`已同步至 ${res.tab || 'SYNCFIT CONFIG'}（動作庫 ${state.libraryPacks.length} · 課表 ${state.planPacks.length}）`);
+  } catch (err) {
+    showToast(`設定同步失敗：${err.message}`);
+  }
+}
+
+function handlePullConfigFlow() {
+  if (!state.settings.gasWebAppUrl || !state.settings.gasWebAppUrl.trim()) {
+    showToast('請先在側欄填入 Apps Script 網址');
+    return;
+  }
+  openConfirmSheet(
+    '從試算表拉取動作庫與課表',
+    '會用試算表「SYNCFIT CONFIG」分頁裡的動作庫、課表方案、動態規則與計時器捷徑覆蓋本機設定（訓練與記帳歷史紀錄不會被影響）。確定拉取？',
+    '開始拉取',
+    async () => {
+      showToast('正在拉取動作庫與課表...');
+      try {
+        const res = await pullConfigFromGAS(state.settings.gasWebAppUrl, state.settings);
+        if (!res.found || !res.config) {
+          showToast('試算表尚無 SYNCFIT CONFIG 設定資料，請先上傳一次');
+          return;
+        }
+        const cfg = res.config;
+        if (Array.isArray(cfg.libraryPacks) && cfg.libraryPacks.length > 0) {
+          state.libraryPacks = clone(cfg.libraryPacks);
+          state.activeLibraryPackId = state.libraryPacks.some((p) => p.id === cfg.activeLibraryPackId)
+            ? cfg.activeLibraryPackId
+            : state.libraryPacks[0].id;
+        }
+        if (Array.isArray(cfg.planPacks) && cfg.planPacks.length > 0) {
+          state.planPacks = clone(cfg.planPacks);
+          state.activePlanPackId = state.planPacks.some((p) => p.id === cfg.activePlanPackId)
+            ? cfg.activePlanPackId
+            : state.planPacks[0].id;
+        }
+        if (cfg.penggeRules && typeof cfg.penggeRules === 'object') {
+          state.penggeRules = clone(cfg.penggeRules);
+        }
+        if (Array.isArray(cfg.timerPresets) && cfg.timerPresets.length > 0) {
+          state.timerPresets = clone(cfg.timerPresets);
+        }
+        backfillTemplateSnapshots(state.planPacks, state.libraryPacks);
+        syncActivePackPointers();
+        ui.planSelectedDayId = state.templates[0]?.id || 'Day 1';
+        ui.expandedLibIds.clear();
+        saveState();
+        renderAll();
+        showToast(`已拉取動作庫 ${state.libraryPacks.length} 套 · 課表 ${state.planPacks.length} 套`);
+      } catch (err) {
+        showToast(`拉取失敗：${err.message}`);
+      }
+    }
+  );
+}
+
+function openConfigSyncSheet() {
+  openSheet(
+    '同步動作庫與課表（雲端）',
+    `
+      <div style="font-size:13px;color:var(--text-dim);margin-bottom:12px;line-height:1.5;">
+        將目前所有的<strong style="color:var(--text);">動作庫方案、課表方案、動態規則與計時器捷徑</strong>同步至試算表的 <span class="badge badge-main">SYNCFIT CONFIG</span> 分頁，換手機或用電腦／iPad 瀏覽網頁就能一鍵拉取。
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${
+          state.settings.readOnlyMode
+            ? ''
+            : `<button class="btn btn-primary btn-block" id="btnSheetSyncCfgUp">${ICONS.upload(15)} 上傳至試算表</button>`
+        }
+        <button class="btn btn-secondary btn-block" id="btnSheetSyncCfgDown">${ICONS.download(15)} 從試算表拉取</button>
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btnSheetSyncCfgUp')?.addEventListener('click', () => {
+        closeSheet();
+        handleSyncConfigFlow();
+      });
+      body.querySelector('#btnSheetSyncCfgDown').addEventListener('click', () => {
+        closeSheet();
+        handlePullConfigFlow();
+      });
+    }
+  );
+}
+
 renderAll();
 initSwipeNavigation();
+if (isNativeApp) {
+  timer.bindNativeListeners();
+}
 runAutoPullOnLaunch();
 checkForAppUpdate({ silent: true });

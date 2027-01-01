@@ -21,7 +21,11 @@
   --radius-pill: 999px;
   --nav-h: 64px;
   --top-h: 54px;
+  --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --content-max-w: 100%;
 }
 
 * {
@@ -33,7 +37,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: #070709;
+  background: #07070b;
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   font-size: 15px;
@@ -41,32 +45,17 @@ html, body {
   overflow: hidden;
 }
 
-/* Mobile-first shell: full screen on phones, centered clean phone viewport on desktop */
+/* Full-bleed diffused shell across tall phones, iPads, and desktop web */
 .app-shell {
   position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 460px;
+  max-width: none;
   height: 100dvh;
-  margin: 0 auto;
-  background: var(--bg);
+  margin: 0;
+  background: radial-gradient(ellipse 100% 42% at 50% 0%, #121524 0%, #07070b 52%, #000000 100%);
   overflow: hidden;
-}
-
-@media (min-width: 520px) {
-  body {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: radial-gradient(circle at 50% 0%, #151829 0%, #050507 70%);
-  }
-  .app-shell {
-    height: min(94dvh, 880px);
-    border-radius: 30px;
-    border: 1px solid #24252E;
-    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(115, 139, 255, 0.08);
-  }
 }
 
 .hidden {
@@ -91,13 +80,14 @@ html, body {
 
 /* Top Bar */
 .top-bar {
-  height: var(--top-h);
+  height: calc(var(--top-h) + var(--safe-top));
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
-  background: var(--bg);
+  padding: var(--safe-top) max(12px, calc((100% - var(--content-max-w)) / 2 + 12px)) 0;
+  background: rgba(7, 7, 11, 0.84);
+  backdrop-filter: blur(14px);
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   z-index: 10;
 }
@@ -140,7 +130,7 @@ html, body {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 12px 14px calc(104px + var(--kb-inset, 0px));
+  padding: 12px max(14px, calc((100% - var(--content-max-w)) / 2 + 14px)) calc(104px + var(--kb-inset, 0px));
   scroll-padding-bottom: calc(96px + var(--kb-inset, 0px));
   scrollbar-width: thin;
   scrollbar-color: #2A2A32 transparent;
@@ -1591,8 +1581,10 @@ input:focus, select:focus, textarea:focus {
 /* Floating Mini Timer Bar */
 .mini-timer-bar {
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: min(calc(100% - 24px), 560px);
   bottom: calc(var(--nav-h) + var(--safe-bottom) + 8px);
   background: rgba(24, 26, 38, 0.96);
   backdrop-filter: blur(12px);
@@ -1652,10 +1644,13 @@ input:focus, select:focus, textarea:focus {
   position: relative;
   height: calc(var(--nav-h) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
+  padding-left: max(0px, calc((100% - 680px) / 2));
+  padding-right: max(0px, calc((100% - 680px) / 2));
   flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  background: #000000;
+  background: rgba(5, 5, 8, 0.94);
+  backdrop-filter: blur(12px);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   z-index: 35;
 }
@@ -1923,12 +1918,12 @@ input:focus, select:focus, textarea:focus {
   padding: 12px;
 }
 
-/* Cold-launch Splash GIF Overlay */
+/* Cold-launch Splash GIF Overlay (matched diffused backdrop, zero harsh black bars) */
 .splash-overlay {
   position: absolute;
   inset: 0;
   z-index: 999;
-  background: #000000;
+  background: radial-gradient(circle at 50% 45%, #161826 0%, #0f1017 58%, #0b0c12 100%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1941,10 +1936,14 @@ input:focus, select:focus, textarea:focus {
   pointer-events: none;
 }
 .splash-gif {
-  width: 100%;
-  height: 100%;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   pointer-events: none;
+  -webkit-mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 78%, transparent 100%);
+  mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 78%, transparent 100%);
 }
 
 /* Keyboard-safe layout */
@@ -2047,4 +2046,115 @@ body.kb-open .bottom-sheet {
 }
 .side-drawer.dragging {
   transition: none !important;
+}
+
+/* Workout Start / End Clock Bar */
+.workout-clock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 14px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.workout-clock-bar.running {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.08) 0%, var(--surface) 60%);
+}
+.workout-clock-bar.finished {
+  border-color: rgba(115, 139, 255, 0.3);
+  background: linear-gradient(90deg, rgba(115, 139, 255, 0.08) 0%, var(--surface) 60%);
+}
+.workout-clock-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.workout-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  flex-shrink: 0;
+}
+.workout-clock-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.workout-clock-sub {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.workout-clock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.cal-duration-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #A5B6FF;
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 3px 9px;
+  margin-bottom: 8px;
+}
+
+/* Responsive layouts for iPad & Desktop Web */
+@media (min-width: 768px) {
+  :root {
+    --content-max-w: 840px;
+  }
+  .year-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .pay-year-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .bottom-sheet {
+    left: 50%;
+    right: auto;
+    width: min(540px, 92vw);
+    transform: translateX(-50%);
+    border-radius: 22px 22px 0 0;
+  }
+}
+
+@media (min-width: 820px) {
+  .cal-split-layout {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .train-top-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 12px;
+    align-items: stretch;
+    margin-bottom: 12px;
+  }
+  .train-top-grid > .card {
+    margin-bottom: 0;
+  }
+}
+
+@media (min-width: 1080px) {
+  :root {
+    --content-max-w: 1060px;
+  }
+  .pay-year-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
 }

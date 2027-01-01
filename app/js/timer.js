@@ -18,9 +18,10 @@ function getNativeAlarm() {
 }
 
 export class TimerEngine {
-  constructor(onTick, onAlarmStart) {
+  constructor(onTick, onAlarmStart, onAlarmStop = null) {
     this.onTick = onTick;
     this.onAlarmStart = onAlarmStart;
+    this.onAlarmStop = onAlarmStop;
     this.totalSec = 60;
     this.remainingSec = 60;
     this.status = 'idle'; // 'idle' | 'running' | 'paused' | 'ringing'
@@ -29,6 +30,8 @@ export class TimerEngine {
     this.contextText = '';
     this._tickInterval = null;
     this._alarmInterval = null;
+    this._ringingSyncInterval = null;
+    this._nativeStopListenerBound = false;
     this._wakeLock = null;
     this._audioCtx = null;
     this._soundEnabled = true;
@@ -47,6 +50,55 @@ export class TimerEngine {
 
   previewWebTone(tone) {
     this._playSingleAlarmBurst(tone || this._webTone, true);
+  }
+
+  bindNativeListeners() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm || this._nativeStopListenerBound) return;
+    this._nativeStopListenerBound = true;
+    if (typeof nativeAlarm.addListener === 'function') {
+      nativeAlarm.addListener('alarmStopped', () => this._handleNativeStopped());
+    }
+  }
+
+  _handleNativeStopped() {
+    if (this.status !== 'ringing' && this.status !== 'running') return;
+    const wasRinging = this.status === 'ringing';
+    this._stopLoop();
+    this._stopAlarmLoop();
+    this._stopRingingSyncPoll();
+    this._releaseWakeLock();
+    this.status = 'idle';
+    this.endTimeMs = null;
+    this.onTick(this.getSnapshot());
+    if (wasRinging && this.onAlarmStop) this.onAlarmStop();
+  }
+
+  _startRingingSyncPoll() {
+    const nativeAlarm = getNativeAlarm();
+    if (!nativeAlarm) return;
+    this._stopRingingSyncPoll();
+    this._ringingSyncInterval = setInterval(() => {
+      if (this.status !== 'ringing') {
+        this._stopRingingSyncPoll();
+        return;
+      }
+      nativeAlarm
+        .getState()
+        .then((st) => {
+          if (st && !st.isRinging && this.status === 'ringing') {
+            this._handleNativeStopped();
+          }
+        })
+        .catch(() => {});
+    }, 1000);
+  }
+
+  _stopRingingSyncPoll() {
+    if (this._ringingSyncInterval) {
+      clearInterval(this._ringingSyncInterval);
+      this._ringingSyncInterval = null;
+    }
   }
 
   requestNativePermission() {
@@ -69,8 +121,10 @@ export class TimerEngine {
         this.endTimeMs = null;
         if (st.label) this.label = st.label;
         if (typeof st.contextText === 'string') this.contextText = st.contextText;
+        this._startRingingSyncPoll();
         this.onTick(this.getSnapshot());
       } else if (st.isScheduled && Number(st.endTimeMs) > Date.now()) {
+        this._stopRingingSyncPoll();
         this.endTimeMs = Number(st.endTimeMs);
         this.remainingSec = Math.max(1, Math.ceil((this.endTimeMs - Date.now()) / 1000));
         this.totalSec = Math.max(this.totalSec, this.remainingSec);
@@ -80,12 +134,7 @@ export class TimerEngine {
         this._loop();
         this.onTick(this.getSnapshot());
       } else if (!st.isRinging && !st.isScheduled && (this.status === 'running' || this.status === 'ringing')) {
-        this._stopLoop();
-        this._stopAlarmLoop();
-        this._releaseWakeLock();
-        this.status = 'idle';
-        this.endTimeMs = null;
-        this.onTick(this.getSnapshot());
+        this._handleNativeStopped();
       }
     } catch {
       // Ignore bridge errors
@@ -216,6 +265,7 @@ export class TimerEngine {
 
   start(seconds, label = '計時', contextText = '') {
     this._stopAlarmLoop();
+    this._stopRingingSyncPoll();
     const sec = Math.max(1, Math.round(Number(seconds) || 60));
     this._ensureAudio();
     this.totalSec = sec;
@@ -270,6 +320,7 @@ export class TimerEngine {
   stop() {
     this._stopLoop();
     this._stopAlarmLoop();
+    this._stopRingingSyncPoll();
     this._cancelNative();
     this._releaseWakeLock();
     this.status = 'idle';
@@ -308,18 +359,17 @@ export class TimerEngine {
             .then((res) => {
               if (this.status !== 'ringing') return;
               if (res?.alreadyDismissed) {
-                this._stopAlarmLoop();
-                this._releaseWakeLock();
-                this.status = 'idle';
-                this.onTick(this.getSnapshot());
+                this._handleNativeStopped();
                 return;
               }
+              this._startRingingSyncPoll();
               const snap = this.getSnapshot();
               this.onTick(snap);
               if (this.onAlarmStart) this.onAlarmStart(snap);
             })
             .catch(() => {
               if (this.status !== 'ringing') return;
+              this._startRingingSyncPoll();
               const snap = this.getSnapshot();
               this.onTick(snap);
               if (this.onAlarmStart) this.onAlarmStart(snap);

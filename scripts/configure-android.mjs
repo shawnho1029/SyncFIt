@@ -121,15 +121,15 @@ function patchStyles() {
         if (updated.includes('name="android:windowBackground"')) {
           updated = updated.replace(
             /<item\s+name="android:windowBackground">[\s\S]*?<\/item>/,
-            '<item name="android:windowBackground">@android:color/black</item>'
+            `<item name="android:windowBackground">${styleName === 'AppTheme.NoActionBarLaunch' ? '@color/splash_bg' : '@android:color/black'}</item>`
           );
         } else {
-          updated += '        <item name="android:windowBackground">@android:color/black</item>\n    ';
+          updated += `        <item name="android:windowBackground">${styleName === 'AppTheme.NoActionBarLaunch' ? '@color/splash_bg' : '@android:color/black'}</item>\n    `;
         }
         if (styleName === 'AppTheme.NoActionBarLaunch' && updated.includes('name="android:background"')) {
           updated = updated.replace(
             /<item\s+name="android:background">[\s\S]*?<\/item>/,
-            '<item name="android:background">@android:color/black</item>'
+            '<item name="android:background">@color/splash_bg</item>'
           );
         }
         return `${open}${updated}${close}`;

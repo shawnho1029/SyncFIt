@@ -35,6 +35,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 @CapacitorPlugin(name = "RestAlarm")
@@ -75,9 +76,29 @@ public class RestAlarmPlugin extends Plugin {
     private final Handler previewHandler = new Handler(Looper.getMainLooper());
     private final Runnable stopPreviewRunnable = this::stopPreviewInternal;
 
+    private static WeakReference<RestAlarmPlugin> sInstance;
+
+    @Override
+    public void load() {
+        super.load();
+        sInstance = new WeakReference<>(this);
+    }
+
+    public static void notifyAlarmStopped() {
+        WeakReference<RestAlarmPlugin> ref = sInstance;
+        RestAlarmPlugin plugin = ref != null ? ref.get() : null;
+        if (plugin != null) {
+            plugin.notifyListeners("alarmStopped", new JSObject());
+        }
+    }
+
     @Override
     protected void handleOnDestroy() {
         stopPreviewInternal();
+        if (sInstance != null && sInstance.get() == this) {
+            sInstance.clear();
+            sInstance = null;
+        }
         super.handleOnDestroy();
     }
 
@@ -656,6 +677,7 @@ public class RestAlarmPlugin extends Plugin {
             ed.putLong(KEY_DISMISSED_TOKEN, activeToken);
         }
         ed.apply();
+        notifyAlarmStopped();
     }
 
     private static void cancelPendingAlarm(Context ctx) {
